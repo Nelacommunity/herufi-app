@@ -1,16 +1,19 @@
-import { FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { useCallback, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Animated, { FadeIn } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { Button, EmptyState, ErrorState, SectionHeader, Skeleton, Text } from '@/components/ui';
 import { ProductRail } from '@/components/product/product-rail';
+import { CheckinCard } from '@/components/shop/checkin-card';
+import { getCheckin, unreadCount, type CheckinStatus } from '@/lib/engagement';
+import { FEED_VIEWABILITY, FeedCard, onFeedViewable, useFeed } from '@/components/product/feed';
 import { useI18n } from '@/i18n';
 import { fmt } from '@/i18n/config';
 import { sizedImage } from '@/lib/format';
-import { fetchProductsByIds, getCategories, getSection } from '@/lib/queries';
-import { supabase } from '@/lib/supabase';
+import { getCategories, getSection } from '@/lib/queries';
 import { useAsync } from '@/lib/use-async';
 import { useStore } from '@/providers/store';
 import { radius, space, useTheme } from '@/theme';
@@ -30,7 +33,7 @@ function greeting(h: { morning: string; afternoon: string; evening: string }) {
 export default function Home() {
   const { colors } = useTheme();
   const { t, a, locale, setLocale } = useI18n();
-  const { user } = useStore();
+  const { user, audience } = useStore();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const h = t.home;
@@ -38,18 +41,21 @@ export default function Home() {
 
   const data = useAsync(async () => {
     const [categories, trending, deals, fresh, best, top] = await Promise.all([
-      getCategories(), getSection('trending'), getSection('deals'), getSection('new', 6), getSection('bestsellers', 6), getSection('top-rated'),
+      getCategories(), getSection('trending', 8, audience), getSection('deals', 8, audience), getSection('new', 6, audience), getSection('bestsellers', 6, audience), getSection('top-rated', 8, audience),
     ]);
     return { categories, trending, deals, fresh, best, top };
-  }, []);
+  }, [audience]);
 
-  // Personal picks (orders, wishlist, views) for signed-in shoppers; general favourites otherwise.
-  const recs = useAsync(async () => {
-    if (!user) return null;
-    const { data: ids } = await supabase.rpc('recommended_product_ids', { max_results: 8 });
-    const products = await fetchProductsByIds(((ids ?? []) as { id: string }[]).map((r) => r.id));
-    return products.length >= 4 ? products : null;
-  }, [user?.id]);
+  // Daily check-in streak and unread alerts; both quietly absent until migration 0013 is applied.
+  const engage = useAsync(async () => ({ checkin: await getCheckin(), unread: user ? await unreadCount() : 0 }), [user?.id]);
+  const [checkin, setCheckin] = useState<CheckinStatus | null>(null);
+  const reloadEngage = engage.reload;
+  useFocusEffect(useCallback(() => { reloadEngage(); }, [reloadEngage]));
+  const unread = engage.data?.unread ?? 0;
+
+  // Endless personalised grid under the sections; it learns from what this shopper views, taps and searches.
+  const feed = useFeed();
+  const cardW = (width - 44) / 2;
 
   if (data.error && !data.data) return <View style={{ flex: 1, paddingTop: insets.top }}><ErrorState onRetry={data.reload} /></View>;
   const d = data.data;
@@ -73,6 +79,14 @@ export default function Home() {
           <Pressable onPress={() => setLocale(locale === 'en' ? 'sw' : 'en')} style={[styles.round, { backgroundColor: colors.surface2 }]} accessibilityLabel={t.common.language}>
             <Text variant="small" style={{ fontWeight: '700' }}>{locale.toUpperCase()}</Text>
           </Pressable>
+          <Pressable onPress={() => router.push('/notifications')} style={[styles.round, { backgroundColor: colors.surface2 }]} accessibilityLabel={a.notifications.title}>
+            <Feather name="bell" size={18} color={colors.foreground} />
+            {unread > 0 && (
+              <View style={[styles.badge, { backgroundColor: colors.sale, borderColor: colors.surface2 }]}>
+                <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>{unread > 9 ? '9+' : unread}</Text>
+              </View>
+            )}
+          </Pressable>
           <Pressable onPress={() => router.navigate('/saved')} style={[styles.round, { backgroundColor: colors.surface2 }]} accessibilityLabel={a.tabs.saved}>
             <Feather name="heart" size={18} color={colors.foreground} />
           </Pressable>
@@ -83,11 +97,26 @@ export default function Home() {
         </Pressable>
       </View>
 
-      <ScrollView
-        refreshControl={<RefreshControl refreshing={data.refreshing} onRefresh={() => { data.reload(); recs.reload(); }} />}
-        contentContainerStyle={{ paddingBottom: 40 }}
+      <FlatList
+        data={feed.items}
+        keyExtractor={(i) => i.product.id}
+        numColumns={2}
+        columnWrapperStyle={{ gap: 12, paddingHorizontal: 16 }}
+        contentContainerStyle={{ paddingBottom: 40, gap: 22 }}
+        renderItem={({ item }) => <FeedCard item={item} width={cardW} />}
+        onEndReached={feed.more}
+        onEndReachedThreshold={1.2}
+        onViewableItemsChanged={onFeedViewable}
+        viewabilityConfig={FEED_VIEWABILITY}
+        refreshControl={<RefreshControl refreshing={data.refreshing} onRefresh={() => { data.reload(); feed.refresh(); setCheckin(null); engage.reload(); }} />}
         showsVerticalScrollIndicator={false}
-      >
+        ListFooterComponent={
+          feed.status === 'loading' ? <ActivityIndicator style={{ paddingVertical: 24 }} color={colors.muted} />
+          : feed.status === 'error' ? <View style={{ alignItems: 'center', paddingVertical: 16 }}><Button title={a.retry} variant="secondary" onPress={feed.more} /></View>
+          : feed.status === 'done' && feed.items.length > 0 ? <Text variant="small" tone="muted" style={{ textAlign: 'center', paddingHorizontal: 32, paddingVertical: 20 }}>{a.feed.end}</Text>
+          : null
+        }
+        ListHeaderComponent={<>
         {/* Promo cards */}
         <FlatList
           data={a.home.promos.map((item, i) => ({ item, tone: PROMO_TONES[i] })).filter((_, i) => i !== 1 || best > 0)}
@@ -113,6 +142,12 @@ export default function Home() {
             );
           }}
         />
+
+        {(checkin ?? engage.data?.checkin)?.enabled ? (
+          <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}>
+            <CheckinCard status={checkin ?? engage.data?.checkin} onChange={setCheckin} />
+          </View>
+        ) : null}
 
         {/* Categories */}
         <View style={{ paddingTop: space.xl }}>
@@ -157,16 +192,17 @@ export default function Home() {
             <ProductRail products={d?.best} loading={!d} />
           </Section>
 
-          <Section
-            empty={!!d && !(recs.data ?? d.top).length}
-            title={recs.data && firstName ? fmt(h.recommendedTitleName, { name: firstName }) : h.recommendedTitle}
-            eyebrow={recs.data ? h.pickedForYou : h.favourites}
-          >
-            <ProductRail products={recs.data ?? d?.top} loading={!d} />
-          </Section>
         </Animated.View>
         )}
-      </ScrollView>
+
+        {feed.items.length > 0 && (
+          <View style={{ paddingTop: space.xxl, paddingHorizontal: space.lg }}>
+            <Text variant="caption" tone="accent">{a.feed.eyebrow}</Text>
+            <Text style={{ fontSize: 19, lineHeight: 25, fontWeight: '700', letterSpacing: -0.3, marginTop: 2 }}>{firstName ? `${a.feed.title}, ${firstName}` : a.feed.title}</Text>
+          </View>
+        )}
+        </>}
+      />
     </View>
   );
 }
@@ -198,6 +234,7 @@ const styles = StyleSheet.create({
   header: { paddingHorizontal: space.lg, paddingBottom: 12, gap: 12 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   round: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  badge: { position: 'absolute', top: -2, right: -2, minWidth: 18, height: 18, borderRadius: 9, paddingHorizontal: 4, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
   search: { flexDirection: 'row', alignItems: 'center', gap: 10, height: 46, paddingHorizontal: 16, borderRadius: radius.full },
   promo: { height: 168, borderRadius: radius.xl, padding: 20, overflow: 'hidden', justifyContent: 'flex-end' },
   promoIcon: { position: 'absolute', right: -18, top: -14, opacity: 0.14 },

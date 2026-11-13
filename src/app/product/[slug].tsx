@@ -8,11 +8,13 @@ import { Badge, Button, Chip, Divider, EmptyState, ErrorState, Input, Price, Qua
 import { Gallery, type GalleryHandle } from '@/components/product/gallery';
 import { ProductRail } from '@/components/product/product-rail';
 import { ShippingOptions } from '@/components/shop/shipping-options';
+import { GroupDeal } from '@/components/shop/group-deal';
 import { useI18n } from '@/i18n';
 import { fmt, plural } from '@/i18n/config';
+import { loadFeed, track } from '@/lib/activity';
 import { SITE } from '@/lib/constants';
 import { formatPrice, formatRelative } from '@/lib/format';
-import { getProductBySlug, getQuestions, getRelated, getReviews, getShippingOptions, isInStock } from '@/lib/queries';
+import { forAudience, getProductBySlug, getQuestions, getRelated, getReviews, getShippingOptions, isInStock, sellsTo } from '@/lib/queries';
 import { resolveMethod } from '@/lib/shipping';
 import { supabase } from '@/lib/supabase';
 import { useAsync } from '@/lib/use-async';
@@ -43,15 +45,30 @@ export default function ProductScreen() {
   const [options, setOptions] = useState<{ key: string; list: ShippingOption[] } | null>(null);
   const [sheet, setSheet] = useState<'review' | 'question' | null>(null);
 
+  const { audience } = store;
   const data = useAsync(async () => {
     const product = await getProductBySlug(slug);
     if (!product) return null;
-    const [reviews, questions, related] = await Promise.all([getReviews(product.id), getQuestions(product.id), getRelated(product)]);
-    return { product, reviews, questions, related };
-  }, [slug]);
-  const product = data.data?.product;
+    // "You may also like": what shoppers who looked at this also looked at, tuned to this shopper.
+    const related = loadFeed({ anchor: product.id, seed: product.id, limit: 10, audience })
+      .then((items) => items.map((i) => i.product))
+      .catch(() => getRelated(product, 8, audience));
+    const [reviews, questions, rel] = await Promise.all([getReviews(product.id), getQuestions(product.id), related]);
+    return { product, reviews, questions, related: rel.length ? rel : await getRelated(product, 8, audience) };
+  }, [slug, audience]);
+  // Business accounts see the wholesale price and minimum order; personal accounts the retail price.
+  const product = data.data?.product ? forAudience(data.data.product, audience) : undefined;
 
   useEffect(() => { if (product) store.trackView(product.id); }, [product?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Time spent on a product is a stronger signal than a glance: 10 seconds = weight 1, capped at 5.
+  useEffect(() => {
+    if (!product) return;
+    const id = product.id, start = Date.now();
+    return () => {
+      const secs = (Date.now() - start) / 1000;
+      if (secs >= 5) track({ kind: 'dwell', product_id: id, weight: Math.min(5, Math.round(secs) / 10) });
+    };
+  }, [product?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const gallery = useRef<GalleryHandle>(null);
   const scroller = useRef<ScrollView>(null);
@@ -66,8 +83,12 @@ export default function ProductScreen() {
   const extra = variant?.additional_price ?? 0;
   const unit = (product?.price ?? 0) + extra;
   const stock = !product ? 0 : variant ? variant.stock_quantity : product.variants.length ? Math.max(...product.variants.map((v) => v.stock_quantity)) : product.stock_quantity;
-  const available = product ? isInStock(product) : false;
-  const quantity = Math.min(qty, Math.max(1, Math.min(10, stock)));
+  const sold = product ? sellsTo(product, audience) : true;
+  const min = product?.min_qty ?? 1;
+  const enough = stock >= min;
+  const available = product ? isInStock(product) && sold && enough : false;
+  const maxQty = Math.max(min, Math.min(product?.wholesale ? 10000 : 10, stock));
+  const quantity = Math.max(min, Math.min(qty, maxQty));
   const optKey = `${product?.id}:${quantity}:${unit}`;
 
   // Live shipping prices for this product and quantity.
@@ -104,7 +125,7 @@ export default function ProductScreen() {
     if (img) { gallery.current?.show(img); scroller.current?.scrollTo({ y: 0, animated: true }); }
   }
   const seaFree = options?.list.some((o) => o.method === 'sea' && o.available && o.free);
-  const stockNote = !available ? [p.stockSoldOut, colors.sale] : variant && variant.stock_quantity === 0 ? [fmt(p.variantSoldOut, { value: variant.value }), colors.sale]
+  const stockNote = product && !isInStock(product) ? [p.stockSoldOut, colors.sale] : !enough ? [fmt(p.belowMinimum, { n: stock, min }), colors.sale] : variant && variant.stock_quantity === 0 ? [fmt(p.variantSoldOut, { value: variant.value }), colors.sale]
     : stock > 0 && stock <= 5 ? [fmt(p.lowStock, { n: stock }), colors.warning] : [p.inStock, colors.success];
 
   const add = (buyNow: boolean) => {
@@ -145,13 +166,40 @@ export default function ProductScreen() {
               </View>
             )}
           </View>
+          {product.wholesale && (
+            <View style={[styles.free, { backgroundColor: colors.accentSoft }]}>
+              <Feather name="package" size={14} color={colors.accent} />
+              <Text variant="small" tone="accent" style={{ fontWeight: '700' }}>{p.wholesalePrice}</Text>
+            </View>
+          )}
           <Price price={unit} compareAt={product.compare_at_price ? product.compare_at_price + extra : null} size="lg" />
+          {product.wholesale && (
+            <Text variant="small" tone="muted">
+              {fmt(p.perUnit, { price: formatPrice(unit) })} · <Text variant="small" style={{ fontWeight: '700' }}>{fmt(p.minOrder, { n: min })}</Text>
+              {product.compare_at_price ? ` · ${fmt(p.retailPrice, { price: formatPrice(product.compare_at_price + extra) })}` : ''}
+            </Text>
+          )}
+          {!sold && (
+            <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.surface2, flexDirection: 'row', gap: 12 }]}>
+              <Feather name={audience === 'wholesale' ? 'shopping-bag' : 'package'} size={20} color={colors.foreground} />
+              <View style={{ flex: 1, gap: 4 }}>
+                <Text variant="label">{audience === 'wholesale' ? p.retailOnly : p.wholesaleOnly}</Text>
+                <Text variant="small" tone="muted">{audience === 'wholesale' ? p.retailOnlyDesc : fmt(p.wholesaleOnlyDesc, { n: product.wholesale_min_qty })}</Text>
+                {audience === 'retail' && (
+                  <Pressable onPress={() => router.push(store.user ? '/account/profile' : { pathname: '/auth/sign-up', params: { type: 'business' } })} hitSlop={8}>
+                    <Text variant="small" style={{ fontWeight: '700', textDecorationLine: 'underline' }}>{store.user ? p.switchToBusiness : p.registerBusiness}</Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          )}
           {seaFree && (
             <View style={[styles.free, { backgroundColor: colors.successSoft }]}>
               <Feather name="anchor" size={14} color={colors.success} />
               <Text variant="small" tone="success" style={{ fontWeight: '700' }}>{t.shipping.pdpBadge}</Text>
             </View>
           )}
+          {audience === 'retail' && <GroupDeal productId={product.id} price={product.price} extra={extra} inStock={available} />}
           <Text variant="small" tone="muted">{p.taxNote} {p.payNote}</Text>
           <Text tone="muted">{product.description.split('. ').slice(0, 2).join('. ')}{product.description.split('. ').length > 2 ? '.' : ''}</Text>
 
@@ -196,8 +244,9 @@ export default function ProductScreen() {
 
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text variant="label">{a.quantity}</Text>
-            <QuantityStepper value={quantity} onChange={setQty} max={Math.max(1, Math.min(10, stock))} />
+            <QuantityStepper value={quantity} onChange={setQty} min={min} max={maxQty} editable={product.wholesale} />
           </View>
+          {product.wholesale && available && <Text variant="small" tone="muted">{fmt(p.bulkTotal, { n: quantity, total: formatPrice(unit * quantity) })}</Text>}
 
           {/* Shipping calculator */}
           <View style={[styles.card, { borderColor: colors.border }]}>

@@ -37,14 +37,25 @@
           "backgroundColor": "#FAFAF8",
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 120,
-          "dark": { "backgroundColor": "#0E0E0D", "image": "./assets/images/splash-icon-dark.png" }
+          "dark": {
+            "backgroundColor": "#0E0E0D",
+            "image": "./assets/images/splash-icon-dark.png"
+          }
         }
       ],
       "expo-sqlite",
       "expo-localization",
       [
         "expo-image-picker",
-        { "photosPermission": "Herufi uses your photos so you can set a profile picture." }
+        {
+          "photosPermission": "Herufi uses your photos so you can set a profile picture."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#111111"
+        }
       ]
     ],
     "experiments": {

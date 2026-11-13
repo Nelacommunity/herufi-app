@@ -3,8 +3,8 @@ import { Feather } from '@expo/vector-icons';
 import { Badge, Text } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import { fmt } from '@/i18n/config';
-import { formatPrice } from '@/lib/format';
-import { etaRange } from '@/lib/shipping';
+import { formatDayMonth, formatPrice } from '@/lib/format';
+import { dateOnly, etaRange, nextShipDate, shipCutoff } from '@/lib/shipping';
 import type { DeliveryMethod, ShippingOption } from '@/lib/types';
 import { radius, useTheme } from '@/theme';
 
@@ -18,9 +18,19 @@ export function ShippingOptions({ options, selected, onSelect, loading, single }
   const { t, locale } = useI18n();
   const s = t.shipping;
   if (!options.length) return <ActivityIndicator style={{ paddingVertical: 24 }} color={colors.muted} />;
+  // Everything leaves China in the next consolidated batch; transit time counts from then.
+  const shipDate = nextShipDate();
+  const departs = dateOnly(shipDate);
 
   return (
     <View style={{ gap: 8, opacity: loading ? 0.6 : 1 }} accessibilityRole="radiogroup">
+      <View style={[styles.batch, { backgroundColor: colors.surface2 }]}>
+        <Feather name="calendar" size={16} color={colors.foreground} style={{ marginTop: 1 }} />
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text variant="label">{fmt(s.batch, { date: formatDayMonth(departs, locale) })}</Text>
+          <Text variant="small" tone="muted">{fmt(s.batchCutoff, { cutoff: formatDayMonth(dateOnly(shipCutoff(shipDate)), locale) })}</Text>
+        </View>
+      </View>
       {options.map((o) => {
         const isSel = o.available && selected === o.method;
         const free = o.available && o.price === 0;
@@ -36,7 +46,7 @@ export function ShippingOptions({ options, selected, onSelect, loading, single }
                 <Text variant="label">{s.methods[o.method]?.label ?? o.method}</Text>
                 {promo && <Badge tone="success" label={s.freeBadge} />}
               </View>
-              <Text variant="small" tone="muted">{fmt(s.days, { min: o.eta_min, max: o.eta_max })} · {fmt(s.arrives, { range: etaRange(o.eta_min, o.eta_max, locale) })}</Text>
+              <Text variant="small" tone="muted">{fmt(s.days, { min: o.eta_min, max: o.eta_max })} · {fmt(s.arrives, { range: etaRange(o.eta_min, o.eta_max, locale, departs) })}</Text>
               {!o.available && <Text variant="small" tone="sale">{single ? s.unavailableItem : fmt(s.unavailableFor, { names: o.blocked_by.join(', ') })}</Text>}
             </View>
             <View style={{ alignItems: 'flex-end' }}>
@@ -52,5 +62,6 @@ export function ShippingOptions({ options, selected, onSelect, loading, single }
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: radius.md },
+  batch: { flexDirection: 'row', gap: 10, padding: 12, borderRadius: radius.md },
   icon: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
 });

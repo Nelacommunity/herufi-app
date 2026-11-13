@@ -1,4 +1,8 @@
 export type OrderStatus = "pending" | "confirmed" | "processing" | "shipped" | "delivered" | "cancelled";
+export type AccountType = "personal" | "business";
+/** Which prices a shopper sees: business accounts buy wholesale, everyone else retail. */
+export type Audience = "retail" | "wholesale";
+export type SaleMode = "retail" | "wholesale" | "both";
 export type DeliveryMethod = "standard" | "express" | "sea";
 
 export interface Category {
@@ -47,6 +51,14 @@ export interface ProductSummary {
   category: Pick<Category, "id" | "name" | "slug"> | null;
   images: ProductImage[];
   variants: ProductVariant[];
+  sale_mode: SaleMode;
+  /** Wholesale unit price (null for retail-only products). */
+  wholesale_price: number | null;
+  wholesale_min_qty: number;
+  /** Fewest units this shopper can buy: the wholesale minimum for business accounts, otherwise 1. */
+  min_qty: number;
+  /** Prices on this object are wholesale prices (set by forAudience). */
+  wholesale: boolean;
 }
 
 export interface Product extends ProductSummary {
@@ -168,6 +180,9 @@ export interface Order {
   total: number;
   coupon_code: string | null;
   delivery_method: DeliveryMethod;
+  /** Batch date (YYYY-MM-DD) the order leaves the China warehouse. */
+  ship_date?: string;
+  is_wholesale?: boolean;
   shipping_saved?: number;
   shipping_address: Omit<Address, "id" | "label" | "is_default">;
   payment_method: { brand?: string; last4?: string };
@@ -187,6 +202,9 @@ export interface Profile {
   phone: string | null;
   role: "customer" | "admin";
   status: "active" | "suspended";
+  account_type?: AccountType;
+  business_name?: string | null;
+  business_tin?: string | null;
   marketing_opt_in: boolean;
   created_at: string;
 }
@@ -205,6 +223,10 @@ export interface CartLine {
   compareAtPrice: number | null;
   variantLabel: string | null;
   maxQuantity: number;
+  /** Wholesale minimum order quantity (1 for retail). */
+  minQuantity?: number;
+  /** Not sold to this account type (e.g. a retail-only item in a business account's bag). Set from the quote. */
+  unavailable?: boolean;
 }
 
 export interface QuoteLine {
@@ -218,6 +240,8 @@ export interface QuoteLine {
   variant_label: string | null;
   image_url: string | null;
   available: number;
+  wholesale?: boolean;
+  min_quantity?: number;
 }
 
 export interface Quote {

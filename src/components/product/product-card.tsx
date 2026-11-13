@@ -11,15 +11,18 @@ import { isInStock } from '@/lib/queries';
 import type { ProductSummary } from '@/lib/types';
 import { radius, useTheme } from '@/theme';
 
-/** Grid/rail product card with wishlist heart and one-tap add (opens the product when it has options). */
-export const ProductCard = memo(function ProductCard({ product, width }: { product: ProductSummary; width?: number }) {
+/**
+ * Grid/rail product card with wishlist heart and one-tap add (opens the product when it has options).
+ * `note` is a short line under the name (why a feed card was picked); `onOpen` runs before navigating.
+ */
+export const ProductCard = memo(function ProductCard({ product, width, note, onOpen }: { product: ProductSummary; width?: number; note?: string | null; onOpen?: () => void }) {
   const { colors } = useTheme();
   const { t } = useI18n();
   const { isWishlisted, toggleWishlist, addToCart } = useStore();
   const saved = isWishlisted(product.id);
   const inStock = isInStock(product);
   const image = product.images[0]?.image_url;
-  const open = () => router.push({ pathname: '/product/[slug]', params: { slug: product.slug } });
+  const open = () => { onOpen?.(); router.push({ pathname: '/product/[slug]', params: { slug: product.slug } }); };
 
   return (
     <Pressable onPress={open} style={({ pressed }) => [{ width, opacity: pressed ? 0.92 : 1 }]} accessibilityRole="link" accessibilityLabel={product.name}>
@@ -53,6 +56,8 @@ export const ProductCard = memo(function ProductCard({ product, width }: { produ
           </View>
         )}
         <View style={{ marginTop: 2 }}><Price price={product.price} compareAt={product.compare_at_price} size="sm" /></View>
+        {product.min_qty > 1 && <Text variant="small" tone="muted" style={{ fontWeight: '600' }}>{fmt(t.product.minShort, { n: product.min_qty })}</Text>}
+        {note ? <Text variant="small" tone="accent" numberOfLines={1} style={{ fontSize: 11, fontWeight: '600' }}>{note}</Text> : null}
       </View>
     </Pressable>
   );

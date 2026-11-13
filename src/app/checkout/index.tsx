@@ -62,6 +62,8 @@ export default function Checkout() {
 
   const { quote: base, loading } = useQuote(activeLines, coupon);
   useEffect(() => { if (base) applyQuote(base.lines); }, [base, applyQuote]);
+  // Sold-out lines, wholesale minimums and items not sold to this account type must be fixed in the bag first.
+  const blocked = activeLines.some((l) => l.unavailable || l.maxQuantity <= 0 || l.quantity > l.maxQuantity || l.quantity < (l.minQuantity ?? 1));
   const options = base?.shipping_options ?? [];
   const method = resolveMethod(options, delivery);
   const quote = base ? quoteFor(base, method) : null;
@@ -119,11 +121,16 @@ export default function Checkout() {
     if (error) {
       const m = error.message;
       const stock = m.match(/OUT_OF_STOCK:(\d+):(.+)$/);
+      const minQty = m.match(/MIN_QTY:(\d+):(.+)$/);
       setSubmitError(stock ? fmt(c.errors.outOfStock, { n: stock[1], name: stock[2] })
+        : minQty ? fmt(c.errors.minQuantity, { n: minQty[1], name: minQty[2] })
         : m.includes('DELIVERY_UNAVAILABLE') ? c.errors.deliveryUnavailable
+        : m.includes('UNAVAILABLE') ? c.errors.notForAccount
         : m.includes('INVALID_ADDRESS') ? c.errors.address
         : m.includes('EMPTY_BAG') ? c.errors.emptyBag
         : m.includes('SUSPENDED') ? c.errors.suspended
+        : m.includes('TOO_MANY_PENDING') ? c.errors.tooManyPending
+        : m.includes('BUSY') ? c.errors.busy
         : m.startsWith('COUPON:') ? t.summary.coupon.invalid : c.errors.generic);
       return;
     }
@@ -270,7 +277,8 @@ export default function Checkout() {
                   <OrderSummary quote={quote} loading={loading} fallbackSubtotal={subtotal} coupon={coupon}
                     onCoupon={(v) => { setCoupon(v); writeJSON(COUPON_KEY, v || null); }} shippingLabel={`${t.summary.shipping} (${t.shipping.methods[method]?.label ?? method})`} />
                   {submitError && <View style={[styles.demo, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{submitError}</Text></View>}
-                  <Button size="lg" icon="lock" title={`${c.placeOrder}${quote ? ` · ${formatPrice(quote.total)}` : ''}`} loading={placing} disabled={!quote || loading || !quote.shipping_available} onPress={placeOrder} />
+                  {blocked && !submitError && <Pressable onPress={() => router.navigate('/bag')}><Text tone="sale">{c.unavailable} <Text tone="sale" style={{ textDecorationLine: 'underline' }}>{c.updateBag}</Text></Text></Pressable>}
+                  <Button size="lg" icon="lock" title={`${c.placeOrder}${quote ? ` · ${formatPrice(quote.total)}` : ''}`} loading={placing} disabled={blocked || !quote || loading || !quote.shipping_available} onPress={placeOrder} />
                   <Text variant="small" tone="subtle" style={{ textAlign: 'center' }}>
                     {c.agree.split(/(\{terms\}|\{refunds\}|\{privacy\})/).map((part, i) => {
                       const link = ({ '{terms}': ['terms', c.termsLink], '{refunds}': ['refunds', c.refundsLink], '{privacy}': ['privacy', c.privacyLink] } as Record<string, [string, string]>)[part];

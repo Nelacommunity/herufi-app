@@ -33,7 +33,7 @@ function OrderDetail() {
         <Text tone="muted">{fmt(t.account.placedOn, { date: formatDate(o.created_at, locale, 'long') })}</Text>
         <OrderStatusBadge status={o.status} />
       </View>
-      <View style={[styles.card, { borderColor: colors.border }]}><OrderTimeline status={o.status} /></View>
+      <View style={[styles.card, { borderColor: colors.border }]}><OrderTimeline status={o.status} shipDate={o.ship_date} /></View>
 
       {[
         ['map-pin', t.account.shippingAddress, `${ad.full_name}\n${ad.line1}${ad.line2 ? `, ${ad.line2}` : ''}\n${ad.city}${ad.region ? `, ${ad.region}` : ''}${ad.phone ? `\n${ad.phone}` : ''}`],

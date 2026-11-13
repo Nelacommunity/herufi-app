@@ -5,6 +5,8 @@ import * as ImagePicker from 'expo-image-picker';
 import { Feather } from '@expo/vector-icons';
 import { Button, Input, Text } from '@/components/ui';
 import { RequireUser } from '@/components/shop/require-user';
+import { AccountTypePicker } from '@/components/shop/account-type-picker';
+import type { AccountType } from '@/lib/types';
 import { useI18n } from '@/i18n';
 import { initials } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
@@ -83,7 +85,52 @@ function ProfileForm({ initial }: { initial: ProfileRow }) {
       <Input label={ac.phone} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="07XX XXX XXX" />
       <Input label={t.auth.email} value={user?.email ?? ''} editable={false} hint={ac.emailHint} style={{ opacity: 0.6 }} />
       <Button title={t.common.saveChanges} loading={busy} onPress={save} />
+      <AccountTypeSection />
     </ScrollView>
+  );
+}
+
+/** Personal (retail) ↔ business (wholesale catalog). Prices are enforced in the database. */
+function AccountTypeSection() {
+  const { colors } = useTheme();
+  const { t } = useI18n();
+  const ac = t.account;
+  const { account, setAccountType } = useStore();
+  const toast = useToast();
+  const [type, setType] = useState<AccountType>(account.account_type);
+  const [businessName, setBusinessName] = useState(account.business_name ?? '');
+  const [tin, setTin] = useState(account.business_tin ?? '');
+  const [busy, setBusy] = useState(false);
+  // Follow the store when the profile loads after this screen.
+  const [seen, setSeen] = useState(account);
+  if (seen !== account) { setSeen(account); setType(account.account_type); setBusinessName(account.business_name ?? ''); setTin(account.business_tin ?? ''); }
+
+  const changed = type !== account.account_type || (type === 'business' && (businessName !== (account.business_name ?? '') || tin !== (account.business_tin ?? '')));
+  async function save() {
+    if (type === 'business' && businessName.trim().length < 2) return toast({ tone: 'error', title: t.errors.checkFields });
+    setBusy(true);
+    const error = await setAccountType({ account_type: type, business_name: businessName, business_tin: tin });
+    setBusy(false);
+    if (error) return toast({ tone: 'error', title: t.errors.generic, description: error });
+    toast({ tone: 'success', title: ac.accountTypeSaved });
+  }
+
+  return (
+    <View style={{ gap: 12, marginTop: 12, paddingTop: 20, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border }}>
+      <View style={{ gap: 4 }}>
+        <Text variant="h3">{ac.accountTypeTitle}</Text>
+        <Text variant="small" tone="muted">{ac.accountTypeDesc}</Text>
+      </View>
+      <AccountTypePicker value={type} onChange={setType} />
+      {type === 'business' && (
+        <>
+          <Input label={t.auth.businessName} value={businessName} onChangeText={setBusinessName} autoComplete="organization" maxLength={120} />
+          <Input label={`${t.auth.businessTin} (${t.common.optional})`} value={tin} onChangeText={setTin} keyboardType="number-pad" maxLength={40} hint={t.auth.businessTinHint} />
+        </>
+      )}
+      {type !== account.account_type && <Text variant="small" tone="muted" style={{ backgroundColor: colors.surface2, padding: 12, borderRadius: 12 }}>{ac.switchNote}</Text>}
+      <Button variant="secondary" title={t.common.saveChanges} loading={busy} disabled={!changed} onPress={save} />
+    </View>
   );
 }
 

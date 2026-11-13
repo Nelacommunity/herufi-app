@@ -152,16 +152,33 @@ export function Stars({ value, size = 13 }: { value: number; size?: number }) {
   );
 }
 
-export function QuantityStepper({ value, onChange, min = 1, max = 99, compact }: { value: number; onChange: (v: number) => void; min?: number; max?: number; compact?: boolean }) {
+/** −/+ stepper; `editable` makes the number typeable, for bulk (wholesale) quantities. */
+export function QuantityStepper({ value, onChange, min = 1, max = 99, compact, editable }: { value: number; onChange: (v: number) => void; min?: number; max?: number; compact?: boolean; editable?: boolean }) {
   const { colors } = useTheme();
-  const { t } = useI18n();
+  const { t, a } = useI18n();
   const s = compact ? 32 : 44;
+  const [draft, setDraft] = useState(String(value));
+  const [shown, setShown] = useState(value);
+  if (shown !== value) { setShown(value); setDraft(String(value)); } // changed from outside (steppers, clamping)
+  const commit = () => {
+    const n = Math.round(Number(draft));
+    if (!Number.isFinite(n) || n < 1) return setDraft(String(value));
+    const next = Math.min(max, Math.max(min, n));
+    setDraft(String(next));
+    if (next !== value) onChange(next);
+  };
   return (
     <View style={[styles.stepper, { borderColor: colors.borderStrong, backgroundColor: colors.surface }]} accessibilityRole="adjustable" accessibilityValue={{ now: value, min, max }}>
       <Pressable onPress={() => onChange(value - 1)} disabled={value <= min} style={{ width: s, height: s, alignItems: 'center', justifyContent: 'center', opacity: value <= min ? 0.3 : 1 }} accessibilityLabel={t.cart.removeAria.replace('{name}', '')}>
         <Feather name="minus" size={compact ? 14 : 16} color={colors.foreground} />
       </Pressable>
-      <Text style={{ minWidth: compact ? 22 : 30, textAlign: 'center', fontWeight: '600', fontVariant: ['tabular-nums'] }}>{value}</Text>
+      {editable ? (
+        <TextInput value={draft} onChangeText={(v) => setDraft(v.replace(/\D/g, '').slice(0, 5))} onBlur={commit} onSubmitEditing={commit}
+          keyboardType="number-pad" inputMode="numeric" returnKeyType="done" selectTextOnFocus accessibilityLabel={a.quantity}
+          style={{ minWidth: compact ? 44 : 56, textAlign: 'center', fontWeight: '600', fontSize: compact ? 14 : 16, color: colors.foreground, fontVariant: ['tabular-nums'], paddingVertical: 0 }} />
+      ) : (
+        <Text style={{ minWidth: compact ? 22 : 30, textAlign: 'center', fontWeight: '600', fontVariant: ['tabular-nums'] }}>{value}</Text>
+      )}
       <Pressable onPress={() => onChange(value + 1)} disabled={value >= max} style={{ width: s, height: s, alignItems: 'center', justifyContent: 'center', opacity: value >= max ? 0.3 : 1 }} accessibilityLabel="+">
         <Feather name="plus" size={compact ? 14 : 16} color={colors.foreground} />
       </Pressable>

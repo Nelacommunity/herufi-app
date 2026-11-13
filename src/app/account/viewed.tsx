@@ -3,15 +3,15 @@ import { router } from 'expo-router';
 import { Button, EmptyState } from '@/components/ui';
 import { ProductCard } from '@/components/product/product-card';
 import { useI18n } from '@/i18n';
-import { fetchProductsByIds } from '@/lib/queries';
+import { fetchProductsByIds, forAudience } from '@/lib/queries';
 import { useAsync } from '@/lib/use-async';
 import { useStore } from '@/providers/store';
 
 export default function Viewed() {
   const { t } = useI18n();
   const { width } = useWindowDimensions();
-  const { recentlyViewed } = useStore();
-  const data = useAsync(() => fetchProductsByIds(recentlyViewed()), []);
+  const { recentlyViewed, audience } = useStore();
+  const data = useAsync(async () => (await fetchProductsByIds(recentlyViewed())).map((p) => forAudience(p, audience)), [audience]);
   const cardW = (width - 44) / 2;
   return (
     <FlatList

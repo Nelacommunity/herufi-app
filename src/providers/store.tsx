@@ -3,8 +3,10 @@ import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
+import { claimDevice, clearActivity, track } from '@/lib/activity';
+import { registerPush, unregisterPush } from '@/lib/push';
 import { readJSON, writeJSON } from '@/lib/storage';
-import type { CartLine, DeliveryMethod, ProductSummary, ProductVariant, QuoteLine } from '@/lib/types';
+import type { AccountType, Audience, CartLine, DeliveryMethod, ProductSummary, ProductVariant, QuoteLine } from '@/lib/types';
 import { useI18n } from '@/i18n';
 import { fmt } from '@/i18n/config';
 import { useToast } from '@/providers/toast';
@@ -15,12 +17,21 @@ const WISHLIST_KEY = 'herufi:wishlist:v1';
 const SYNCED_KEY = 'herufi:synced-user';
 const VIEWED_KEY = 'herufi:viewed:v1';
 const DELIVERY_KEY = 'herufi:delivery';
+/** Retail lines stop at 99; wholesale (business) lines can go up to the database limit. */
+const RETAIL_MAX = 99;
+const MAX_QTY = 10000;
+
+export type BusinessDetails = { account_type: AccountType; business_name: string | null; business_tin: string | null };
 
 export type SessionUser = { id: string; email?: string; name: string | null };
 
 interface StoreValue {
   user: SessionUser | null;
   authReady: boolean;
+  /** Personal (retail) or business (wholesale) account; guests shop retail. */
+  account: BusinessDetails;
+  audience: Audience;
+  setAccountType: (next: BusinessDetails) => Promise<string | null>;
   lines: CartLine[];
   activeLines: CartLine[];
   savedLines: CartLine[];
@@ -39,11 +50,13 @@ interface StoreValue {
   toggleWishlist: (id: string, name?: string) => void;
   trackView: (id: string) => void;
   recentlyViewed: () => string[];
+  clearHistory: () => Promise<void>;
   refreshUser: () => Promise<void>;
   signOut: () => Promise<void>;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
+const PERSONAL: BusinessDetails = { account_type: 'personal', business_name: null, business_tin: null };
 const same = (l: CartLine, p: string, v: string | null) => l.productId === p && l.variantId === v;
 
  
@@ -58,7 +71,7 @@ function rowToLine(r: any): CartLine | null {
     unitPrice: Number(p.price) + Number(v?.additional_price ?? 0),
     compareAtPrice: p.compare_at_price == null ? null : Number(p.compare_at_price) + Number(v?.additional_price ?? 0),
     variantLabel: v ? `${v.name}: ${v.value}` : null,
-    maxQuantity: Math.min(99, Number(v ? v.stock_quantity : p.stock_quantity)),
+    maxQuantity: Math.min(MAX_QTY, Number(v ? v.stock_quantity : p.stock_quantity)),
   };
 }
  
@@ -67,10 +80,13 @@ const toSession = (u: User | null): SessionUser | null =>
   u ? { id: u.id, email: u.email, name: (u.user_metadata?.full_name as string) ?? (u.user_metadata?.name as string) ?? null } : null;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const toast = useToast();
+  const localeRef = useRef(locale);
+  useEffect(() => { localeRef.current = locale; }, [locale]);
   const [user, setUser] = useState<SessionUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [account, setAccount] = useState<BusinessDetails>(PERSONAL);
   const [lines, setLines] = useState<CartLine[]>(() => readJSON<CartLine[]>(CART_KEY, []));
   const [wishlist, setWishlist] = useState<string[]>(() => readJSON<string[]>(WISHLIST_KEY, []));
   const [delivery, setDeliveryState] = useState<DeliveryMethod>(() => readJSON<DeliveryMethod>(DELIVERY_KEY, 'sea'));
@@ -92,12 +108,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       ]);
       writeJSON(SYNCED_KEY, u.id);
     }
-    const [cart, wish] = await Promise.all([
+    claimDevice().catch(() => {});
+    // Keep this phone's push token linked to the shopper (only if they already allowed notifications).
+    registerPush(localeRef.current).catch(() => {});
+    const [cart, wish, profile] = await Promise.all([
       supabase.from('cart_items')
         .select('product_id, variant_id, quantity, saved_for_later, product:products(name, slug, brand, price, compare_at_price, stock_quantity, images:product_images(image_url, sort_order)), variant:product_variants(name, value, additional_price, stock_quantity)')
         .order('created_at'),
       supabase.from('wishlist_items').select('product_id').order('created_at', { ascending: false }),
+      // account_type arrives with 0015; before that everyone shops retail.
+      supabase.from('profiles').select('account_type, business_name, business_tin').eq('user_id', u.id).maybeSingle(),
     ]);
+    if (!profile.error && profile.data) setAccount({ ...PERSONAL, ...(profile.data as Partial<BusinessDetails>) } as BusinessDetails);
     if (!cart.error) {
       let lines = (cart.data ?? []).map(rowToLine).filter((l): l is CartLine => Boolean(l));
       // Show the chosen variant's photo (migration 0011). Fetched separately so older databases still load the bag.
@@ -141,6 +163,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       } else if (event === 'SIGNED_OUT') {
         userRef.current = null;
         setUser(null);
+        setAccount(PERSONAL);
         commitLines([]);
         commitWish([]);
         writeJSON(SYNCED_KEY, null);
@@ -159,19 +182,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }, [toast]);
 
   const addToCart = useCallback<StoreValue['addToCart']>((product, variant, quantity = 1, opts) => {
-    const max = Math.min(99, variant ? variant.stock_quantity : product.stock_quantity);
-    if (max <= 0) {
+    const min = product.min_qty ?? 1;
+    const max = Math.min(product.wholesale ? MAX_QTY : RETAIL_MAX, variant ? variant.stock_quantity : product.stock_quantity);
+    if (max <= 0 || max < min) {
       toast({ tone: 'error', title: tRef.current.cart.soldOut, description: fmt(tRef.current.cart.soldOutDesc, { name: product.name }) });
       return false;
     }
     const existing = linesRef.current.find((l) => same(l, product.id, variant?.id ?? null));
-    const qty = Math.min(max, (existing && !existing.savedForLater ? existing.quantity : 0) + quantity);
+    const qty = Math.max(min, Math.min(max, (existing && !existing.savedForLater ? existing.quantity : 0) + quantity));
     const extra = variant?.additional_price ?? 0;
     const line: CartLine = {
       productId: product.id, variantId: variant?.id ?? null, quantity: qty, savedForLater: false,
       name: product.name, slug: product.slug, brand: product.brand, image: variant?.image_url || product.images[0]?.image_url || null,
       unitPrice: product.price + extra, compareAtPrice: product.compare_at_price ? product.compare_at_price + extra : null,
-      variantLabel: variant ? `${variant.name}: ${variant.value}` : null, maxQuantity: max,
+      variantLabel: variant ? `${variant.name}: ${variant.value}` : null, maxQuantity: max, minQuantity: min,
     };
     commitLines(existing ? linesRef.current.map((l) => (l === existing ? line : l)) : [...linesRef.current, line]);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
@@ -185,7 +209,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setQuantity = useCallback((productId: string, variantId: string | null, quantity: number) => {
     const line = linesRef.current.find((l) => same(l, productId, variantId));
     if (!line) return;
-    const q = Math.min(Math.max(0, quantity), line.maxQuantity || 99);
+    // Going to 0 removes the line; otherwise stay within the wholesale minimum and the stock.
+    const q = quantity <= 0 ? 0 : Math.max(line.minQuantity ?? 1, Math.min(quantity, line.maxQuantity || RETAIL_MAX));
     commitLines(q > 0 ? linesRef.current.map((l) => (l === line ? { ...l, quantity: q } : l)) : linesRef.current.filter((l) => l !== line));
     Haptics.selectionAsync().catch(() => {});
     remote(() => supabase.rpc('cart_set_item', { p_product_id: productId, p_variant_id: variantId, p_quantity: q, p_saved_for_later: line.savedForLater }));
@@ -205,18 +230,46 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const clearCart = useCallback(() => commitLines(linesRef.current.filter((l) => l.savedForLater)), [commitLines]);
 
+  /** Sync prices and limits from the server quote (which prices retail or wholesale for this account). */
   const applyQuote = useCallback((quoteLines: QuoteLine[]) => {
     let changed = false;
+    const bumped: CartLine[] = [];
     const next = linesRef.current.map((l) => {
+      if (l.savedForLater) return l;
       const q = quoteLines.find((x) => x.product_id === l.productId && (x.variant_id ?? null) === l.variantId);
-      if (!q) return l;
-      const unitPrice = Number(q.unit_price), maxQuantity = Math.min(99, Number(q.available));
-      if (unitPrice === l.unitPrice && maxQuantity === l.maxQuantity) return l;
+      if (!q) {
+        // The quote leaves out items this account can't buy.
+        if (l.unavailable) return l;
+        changed = true;
+        return { ...l, unavailable: true };
+      }
+      const unitPrice = Number(q.unit_price);
+      const minQuantity = Number(q.min_quantity ?? 1);
+      const maxQuantity = Math.max(minQuantity, Math.min(q.wholesale ? MAX_QTY : RETAIL_MAX, Number(q.available)));
+      const quantity = Math.max(l.quantity, minQuantity);
+      if (unitPrice === l.unitPrice && maxQuantity === l.maxQuantity && minQuantity === (l.minQuantity ?? 1) && quantity === l.quantity && !l.unavailable) return l;
       changed = true;
-      return { ...l, unitPrice, maxQuantity };
+      const line = { ...l, unitPrice, maxQuantity, minQuantity, quantity, unavailable: false };
+      if (quantity !== l.quantity) bumped.push(line);
+      return line;
     });
-    if (changed) commitLines(next);
-  }, [commitLines]);
+    if (!changed) return;
+    commitLines(next);
+    for (const l of bumped) remote(() => supabase.rpc('cart_set_item', { p_product_id: l.productId, p_variant_id: l.variantId, p_quantity: l.quantity, p_saved_for_later: false }));
+  }, [commitLines, remote]);
+
+  /** Switch personal ↔ business. Returns an error message, or null. */
+  const setAccountType = useCallback(async (next: BusinessDetails): Promise<string | null> => {
+    const u = userRef.current;
+    if (!u) return tRef.current.errors.signInAgain;
+    const row = next.account_type === 'business'
+      ? { account_type: 'business', business_name: next.business_name?.trim() || null, business_tin: next.business_tin?.trim() || null }
+      : { account_type: 'personal' };
+    const { error } = await supabase.from('profiles').update(row).eq('user_id', u.id);
+    if (error) return error.message;
+    setAccount((a) => ({ ...a, ...row } as BusinessDetails));
+    return null;
+  }, []);
 
   const toggleWishlist = useCallback((id: string, name?: string) => {
     const saved = !wishRef.current.includes(id);
@@ -228,15 +281,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const trackView = useCallback((id: string) => {
     writeJSON(VIEWED_KEY, [id, ...readJSON<string[]>(VIEWED_KEY, []).filter((x) => x !== id)].slice(0, 20));
+    track({ kind: 'view', product_id: id });
     if (userRef.current) {
       supabase.from('product_views').upsert({ user_id: userRef.current.id, product_id: id, viewed_at: new Date().toISOString() }).then(() => {});
     }
   }, []);
 
+  const clearHistory = useCallback(async () => {
+    writeJSON(VIEWED_KEY, null);
+    await Promise.all([
+      clearActivity(),
+      userRef.current ? supabase.from('product_views').delete().eq('user_id', userRef.current.id) : null,
+    ]);
+  }, []);
+
   const setDelivery = useCallback((m: DeliveryMethod) => { writeJSON(DELIVERY_KEY, m); setDeliveryState(m); }, []);
 
   const signOut = useCallback(async () => {
+    await unregisterPush();
     await supabase.auth.signOut();
+    setAccount(PERSONAL);
     commitLines([]);
     commitWish([]);
   }, [commitLines, commitWish]);
@@ -245,17 +309,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const activeLines = lines.filter((l) => !l.savedForLater);
     return {
       user, authReady, lines, activeLines,
+      account, audience: account.account_type === 'business' ? 'wholesale' : 'retail', setAccountType,
       savedLines: lines.filter((l) => l.savedForLater),
       itemCount: activeLines.reduce((n, l) => n + l.quantity, 0),
-      subtotal: activeLines.reduce((n, l) => n + l.unitPrice * l.quantity, 0),
+      subtotal: activeLines.reduce((n, l) => n + (l.unavailable ? 0 : l.unitPrice * l.quantity), 0),
       wishlist, delivery, setDelivery,
       addToCart, setQuantity, removeLine, setSavedForLater, clearCart, applyQuote,
       isWishlisted: (id) => wishlist.includes(id),
       toggleWishlist, trackView,
       recentlyViewed: () => readJSON<string[]>(VIEWED_KEY, []),
+      clearHistory,
       refreshUser, signOut,
     };
-  }, [user, authReady, lines, wishlist, delivery, setDelivery, addToCart, setQuantity, removeLine, setSavedForLater, clearCart, applyQuote, toggleWishlist, trackView, refreshUser, signOut]);
+  }, [user, authReady, account, setAccountType, lines, wishlist, delivery, setDelivery, addToCart, setQuantity, removeLine, setSavedForLater, clearCart, applyQuote, toggleWishlist, trackView, clearHistory, refreshUser, signOut]);
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
 }

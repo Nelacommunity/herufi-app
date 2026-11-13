@@ -5,7 +5,7 @@ import { Button, EmptyState, ErrorState, Skeleton, Text } from '@/components/ui'
 import { ProductCard } from '@/components/product/product-card';
 import { useI18n } from '@/i18n';
 import { plural } from '@/i18n/config';
-import { fetchProductsByIds } from '@/lib/queries';
+import { fetchProductsByIds, forAudience } from '@/lib/queries';
 import { useAsync } from '@/lib/use-async';
 import { useStore } from '@/providers/store';
 import { useTheme } from '@/theme';
@@ -16,8 +16,9 @@ export default function Saved() {
   const w = t.wishlist;
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { wishlist, user } = useStore();
-  const data = useAsync(() => fetchProductsByIds(wishlist), [wishlist.join(',')]);
+  const { wishlist, user, audience } = useStore();
+  // Everything saved stays listed, priced for this shopper; the product page explains items they can't buy.
+  const data = useAsync(async () => (await fetchProductsByIds(wishlist)).map((p) => forAudience(p, audience)), [wishlist.join(','), audience]);
   const items = (data.data ?? []).filter((p) => wishlist.includes(p.id));
   const cardW = (width - 44) / 2;
 

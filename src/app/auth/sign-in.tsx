@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
 import { Button, Input, Logo, Text } from '@/components/ui';
@@ -7,10 +7,14 @@ import { fmt } from '@/i18n/config';
 import { authRedirect, friendlyAuthError } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { radius, useTheme } from '@/theme';
+import { Turnstile, turnstileRequired, type TurnstileHandle } from '@/components/turnstile';
 
 export default function SignIn() {
   const { colors } = useTheme();
-  const { t, a } = useI18n();
+  const { t, a, locale } = useI18n();
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const turnstile = useRef<TurnstileHandle>(null);
+  const captchaToken = captcha ?? undefined;
   const au = t.auth;
   const [method, setMethod] = useState<'password' | 'link'>('password');
   const [email, setEmail] = useState('');
@@ -27,11 +31,11 @@ export default function SignIn() {
     setBusy(true);
     try {
       if (method === 'password') {
-        const { error: e } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
+        const { error: e } = await supabase.auth.signInWithPassword({ email: email.trim(), password, options: { captchaToken } });
         if (e) throw e;
         done();
       } else {
-        const { error: e } = await supabase.auth.signInWithOtp({ email: email.trim(), options: { emailRedirectTo: authRedirect(), shouldCreateUser: true } });
+        const { error: e } = await supabase.auth.signInWithOtp({ email: email.trim(), options: { emailRedirectTo: authRedirect(), shouldCreateUser: true, captchaToken } });
         if (e) throw e;
         setSent(true);
       }
@@ -39,6 +43,7 @@ export default function SignIn() {
       setError(friendlyAuthError((e as Error).message, au.errors));
     } finally {
       setBusy(false);
+      turnstile.current?.reset(); // each token works once
     }
   }
 
@@ -84,8 +89,9 @@ export default function SignIn() {
             {method === 'password' && (
               <Pressable onPress={() => router.push('/auth/forgot')} style={{ alignSelf: 'flex-end' }}><Text variant="small" tone="muted">{au.forgot}</Text></Pressable>
             )}
+            <Turnstile ref={turnstile} onToken={setCaptcha} language={locale} />
             {error && <View style={[styles.error, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{error}</Text></View>}
-            <Button size="lg" title={method === 'password' ? au.signIn : au.emailMeLink} loading={busy} disabled={!email || (method === 'password' && !password)} onPress={submit} />
+            <Button size="lg" title={method === 'password' ? au.signIn : au.emailMeLink} loading={busy} disabled={!email || (method === 'password' && !password) || (turnstileRequired && !captcha)} onPress={submit} />
             {method === 'link' && <Pressable onPress={() => setSent(true)} disabled={!email}><Text variant="small" tone="muted" style={{ textAlign: 'center' }}>{a.enterCode}</Text></Pressable>}
             <Pressable onPress={() => router.replace('/auth/sign-up')} style={{ alignItems: 'center', paddingTop: 8 }}>
               <Text tone="muted">{au.newHere} <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>{au.createLink}</Text></Text>

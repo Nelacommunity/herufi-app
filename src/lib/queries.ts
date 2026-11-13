@@ -1,10 +1,11 @@
 import { supabase } from '@/lib/supabase';
 import { PAGE_SIZE, type SortValue } from '@/lib/constants';
 import { normalizeOptions } from '@/lib/shipping';
-import type { Category, Order, Product, ProductImage, ProductQuestion, ProductSummary, ProductVariant, Review, SearchSuggestion, ShippingOption } from '@/lib/types';
+import type { Audience, Category, Order, Product, ProductImage, ProductQuestion, ProductSummary, ProductVariant, Review, SaleMode, SearchSuggestion, ShippingOption } from '@/lib/types';
 
 export const SUMMARY_SELECT =
   'id, slug, name, brand, price, compare_at_price, discount_percent, rating, review_count, stock_quantity, is_featured, created_at, ' +
+  'sale_mode, wholesale_price, wholesale_min_qty, ' +
   'category:categories(id, name, slug), images:product_images(id, image_url, alt_text, sort_order), ' +
   'variants:product_variants(id, name, value, additional_price, stock_quantity, sort_order)';
 const PRODUCT_SELECT = `${SUMMARY_SELECT}, description, details, specifications, sku, sales_count, is_active, updated_at, weight_kg, length_cm, width_cm, height_cm, volume_cbm, shipping_methods`;
@@ -32,6 +33,37 @@ export function toSummary(row: any): ProductSummary {
     variants: ((row.variants ?? []) as any[])
       .map((v): ProductVariant => ({ ...v, additional_price: Number(v.additional_price), stock_quantity: Number(v.stock_quantity) }))
       .sort(bySort),
+    sale_mode: row.sale_mode ?? 'retail',
+    wholesale_price: row.wholesale_price == null ? null : Number(row.wholesale_price),
+    wholesale_min_qty: Number(row.wholesale_min_qty ?? 1),
+    min_qty: 1,
+    wholesale: false,
+  };
+}
+
+/** Sale modes a shopper can buy: business accounts see wholesale products, everyone else retail (0015). */
+export function audienceModes(audience: Audience): SaleMode[] {
+  return audience === 'wholesale' ? ['wholesale', 'both'] : ['retail', 'both'];
+}
+
+export function sellsTo(p: Pick<ProductSummary, 'sale_mode'>, audience: Audience) {
+  return audienceModes(audience).includes(p.sale_mode);
+}
+
+/**
+ * Re-price a product for the shopper (same as the website). Business accounts see the wholesale price, the retail
+ * price as "compare at", and the minimum order quantity. The database (resolve_lines) charges the same prices.
+ */
+export function forAudience<T extends ProductSummary>(p: T, audience: Audience): T {
+  if (audience !== 'wholesale' || p.wholesale_price == null || !sellsTo(p, audience)) return p;
+  const retail = p.sale_mode === 'both' && p.price > p.wholesale_price ? p.price : null;
+  return {
+    ...p,
+    price: p.wholesale_price,
+    compare_at_price: retail,
+    discount_percent: retail ? Math.floor(((retail - p.wholesale_price) / retail) * 100) : 0,
+    min_qty: p.wholesale_min_qty,
+    wholesale: true,
   };
 }
 
@@ -71,8 +103,8 @@ export async function getCategories(): Promise<Category[]> {
 
 export type Section = 'trending' | 'new' | 'bestsellers' | 'deals' | 'top-rated';
 
-export async function getSection(section: Section, limit = 8): Promise<ProductSummary[]> {
-  let q = supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true);
+export async function getSection(section: Section, limit = 8, audience: Audience = 'retail'): Promise<ProductSummary[]> {
+  let q = supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).in('sale_mode', audienceModes(audience));
   if (section === 'trending') q = q.eq('is_featured', true).order('sales_count', { ascending: false });
   if (section === 'new') q = q.order('created_at', { ascending: false });
   if (section === 'bestsellers') q = q.order('sales_count', { ascending: false });
@@ -80,7 +112,7 @@ export async function getSection(section: Section, limit = 8): Promise<ProductSu
   if (section === 'top-rated') q = q.gt('stock_quantity', 0).order('rating', { ascending: false }).order('review_count', { ascending: false });
   const { data, error } = await q.limit(limit);
   if (error) throw error;
-  return ((data ?? []) as unknown[]).map(toSummary);
+  return ((data ?? []) as unknown[]).map((r) => forAudience(toSummary(r), audience));
 }
 
 export type Filters = {
@@ -95,22 +127,25 @@ export type Filters = {
   sort?: SortValue;
 };
 
-export async function listProducts(f: Filters, page = 1): Promise<{ items: ProductSummary[]; total: number }> {
+export async function listProducts(f: Filters, page = 1, audience: Audience = 'retail'): Promise<{ items: ProductSummary[]; total: number }> {
   const q = f.q?.trim().slice(0, 100);
-  let query = q
+  // Business accounts filter and sort on the wholesale price.
+  const priceCol = audience === 'wholesale' ? 'wholesale_price' : 'price';
+  let query = (q
     ? supabase.rpc('search_products', { q }, { count: 'exact' }).select(SUMMARY_SELECT)
-    : supabase.from('products').select(SUMMARY_SELECT, { count: 'exact' }).eq('is_active', true);
+    : supabase.from('products').select(SUMMARY_SELECT, { count: 'exact' }).eq('is_active', true)
+  ).in('sale_mode', audienceModes(audience));
   if (f.categoryId) query = query.eq('category_id', f.categoryId);
   if (f.brands?.length) query = query.in('brand', f.brands);
-  if (f.minPrice != null) query = query.gte('price', f.minPrice);
-  if (f.maxPrice != null) query = query.lte('price', f.maxPrice);
+  if (f.minPrice != null) query = query.gte(priceCol, f.minPrice);
+  if (f.maxPrice != null) query = query.lte(priceCol, f.maxPrice);
   if (f.rating) query = query.gte('rating', f.rating);
   if (f.inStock) query = query.gt('stock_quantity', 0);
   if (f.deals) query = query.gt('discount_percent', 0);
   switch (f.sort) {
     case 'newest': query = query.order('created_at', { ascending: false }); break;
-    case 'price-asc': query = query.order('price', { ascending: true }); break;
-    case 'price-desc': query = query.order('price', { ascending: false }); break;
+    case 'price-asc': query = query.order(priceCol, { ascending: true }); break;
+    case 'price-desc': query = query.order(priceCol, { ascending: false }); break;
     case 'popular': query = query.order('sales_count', { ascending: false }); break;
     case 'rating': query = query.order('rating', { ascending: false }).order('review_count', { ascending: false }); break;
     default: if (!q) query = query.order('is_featured', { ascending: false }).order('sales_count', { ascending: false });
@@ -122,7 +157,7 @@ export async function listProducts(f: Filters, page = 1): Promise<{ items: Produ
     if (error.code === 'PGRST103') return { items: [], total: count ?? 0 };
     throw error;
   }
-  return { items: ((data ?? []) as unknown[]).map(toSummary), total: count ?? 0 };
+  return { items: ((data ?? []) as unknown[]).map((r) => forAudience(toSummary(r), audience)), total: count ?? 0 };
 }
 
 export async function getBrandFacets(categoryId?: string): Promise<{ brand: string; count: number }[]> {
@@ -146,10 +181,10 @@ export async function getProductBySlug(slug: string): Promise<Product | null> {
   return { ...product, variants: product.variants.map((v) => ({ ...v, image_url: map.get(v.id) ?? null })) };
 }
 
-export async function getRelated(product: Product, limit = 8) {
-  const { data } = await supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).neq('id', product.id)
+export async function getRelated(product: Product, limit = 8, audience: Audience = 'retail') {
+  const { data } = await supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).in('sale_mode', audienceModes(audience)).neq('id', product.id)
     .eq('category_id', product.category?.id ?? '00000000-0000-0000-0000-000000000000').order('sales_count', { ascending: false }).limit(limit);
-  return ((data ?? []) as unknown[]).map(toSummary);
+  return ((data ?? []) as unknown[]).map((r) => forAudience(toSummary(r), audience));
 }
 
 export async function getReviews(productId: string): Promise<Review[]> {
@@ -162,11 +197,14 @@ export async function getQuestions(productId: string): Promise<ProductQuestion[]
   return data ?? [];
 }
 
-export async function fetchProductsByIds(ids: string[]): Promise<ProductSummary[]> {
+/** Products by id in the given order. With an audience, products this shopper can't buy are left out. */
+export async function fetchProductsByIds(ids: string[], audience?: Audience): Promise<ProductSummary[]> {
   if (!ids.length) return [];
-  const { data, error } = await supabase.from('products').select(SUMMARY_SELECT).in('id', ids).eq('is_active', true);
+  let query = supabase.from('products').select(SUMMARY_SELECT).in('id', ids).eq('is_active', true);
+  if (audience) query = query.in('sale_mode', audienceModes(audience));
+  const { data, error } = await query;
   if (error) throw error;
-  const map = new Map(((data ?? []) as unknown[]).map((r) => { const p = toSummary(r); return [p.id, p]; }));
+  const map = new Map(((data ?? []) as unknown[]).map((r) => { const p = forAudience(toSummary(r), audience ?? 'retail'); return [p.id, p]; }));
   return ids.map((id) => map.get(id)).filter((p): p is ProductSummary => Boolean(p));
 }
 

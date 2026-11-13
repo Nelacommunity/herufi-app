@@ -14,6 +14,7 @@ import { readJSON, writeJSON } from '@/lib/storage';
 import { useAsync } from '@/lib/use-async';
 import type { SearchSuggestion } from '@/lib/types';
 import { radius, useTheme } from '@/theme';
+import { track } from '@/lib/activity';
 
 const RECENT = 'herufi:recent-searches';
 
@@ -41,7 +42,7 @@ export default function SearchScreen() {
   const loading = q.length >= 2 && res?.q !== q;
   const results = q.length >= 2 ? res?.items ?? [] : [];
 
-  const remember = (v: string) => { const next = [v, ...recent.filter((r) => r.toLowerCase() !== v.toLowerCase())].slice(0, 6); setRecent(next); writeJSON(RECENT, next); };
+  const remember = (v: string) => { track({ kind: 'search', query: v.slice(0, 100) }); const next = [v, ...recent.filter((r) => r.toLowerCase() !== v.toLowerCase())].slice(0, 6); setRecent(next); writeJSON(RECENT, next); };
   const submit = (v = q) => { if (!v) return; remember(v); router.back(); router.navigate({ pathname: '/shop', params: { q: v } }); };
 
   return (

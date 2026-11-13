@@ -16,6 +16,8 @@ export function CartLineRow({ line }: { line: CartLine }) {
   const c = t.cart;
   const { setQuantity, removeLine, setSavedForLater } = useStore();
   const soldOut = line.maxQuantity <= 0;
+  const min = line.minQuantity ?? 1;
+  const bulk = min > 1 || line.maxQuantity > 99;
   const variant = line.variantLabel?.replace(/^([^:]+):/, (_, n: string) => `${t.optionNames[n] ?? n}:`);
   return (
     <View style={[styles.row, { borderBottomColor: colors.border }]}>
@@ -31,13 +33,15 @@ export function CartLineRow({ line }: { line: CartLine }) {
           </View>
           <Text variant="label" style={{ fontVariant: ['tabular-nums'] }}>{formatPrice(line.unitPrice * line.quantity)}</Text>
         </View>
-        {soldOut ? <Text variant="small" tone="sale">{c.soldOutRemove}</Text>
+        {line.unavailable && !line.savedForLater ? <Text variant="small" tone="sale">{c.notForAccount}</Text>
+          : soldOut ? <Text variant="small" tone="sale">{c.soldOutRemove}</Text>
+          : min > 1 ? <Text variant="small" tone="muted">{fmt(t.product.minOrder, { n: min })}</Text>
           : line.quantity >= line.maxQuantity && line.maxQuantity < 10 ? <Text variant="small" style={{ color: colors.warning }}>{fmt(c.onlyLeft, { n: line.maxQuantity })}</Text> : null}
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 }}>
           {line.savedForLater ? (
             <Pressable onPress={() => setSavedForLater(line.productId, line.variantId, false)}><Text variant="label">{c.moveToBag}</Text></Pressable>
           ) : (
-            <QuantityStepper compact value={line.quantity} max={Math.max(1, line.maxQuantity)} onChange={(v) => setQuantity(line.productId, line.variantId, v)} />
+            <QuantityStepper compact value={line.quantity} min={min} max={Math.max(min, line.maxQuantity)} editable={bulk} onChange={(v) => setQuantity(line.productId, line.variantId, v)} />
           )}
           <View style={{ flexDirection: 'row', gap: 16 }}>
             {!line.savedForLater && (

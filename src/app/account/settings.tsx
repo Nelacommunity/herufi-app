@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { Button, Chip, Input, Text } from '@/components/ui';
 import { useI18n } from '@/i18n';
 import { LOCALES, LOCALE_NAMES } from '@/i18n/config';
+import { personalised, setPersonalised } from '@/lib/activity';
 import { supabase } from '@/lib/supabase';
 import { useStore } from '@/providers/store';
 import { useToast } from '@/providers/toast';
@@ -13,7 +14,9 @@ export default function Settings() {
   const { colors, mode, setMode } = useTheme();
   const { t, a, locale, setLocale } = useI18n();
   const s = t.account.settings;
-  const { user, signOut } = useStore();
+  const { user, signOut, clearHistory } = useStore();
+  const [personal, setPersonal] = useState(personalised);
+  const [clearing, setClearing] = useState(false);
   const toast = useToast();
   const [optIn, setOptIn] = useState(false);
   const [password, setPassword] = useState('');
@@ -35,6 +38,24 @@ export default function Settings() {
       <View style={section}>
         <Text variant="h3">{a.appearance}</Text>
         <View style={styles.row}>{(['system', 'light', 'dark'] as ThemeMode[]).map((m) => <Chip key={m} label={a.themeOptions[m]} selected={mode === m} onPress={() => setMode(m)} />)}</View>
+      </View>
+      <View style={section}>
+        <Text variant="h3">{a.feed.personalise}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Text tone="muted" style={{ flex: 1 }}>{a.feed.personaliseDesc}</Text>
+          <Switch value={personal} onValueChange={(v) => { setPersonal(v); setPersonalised(v); }} accessibilityLabel={a.feed.personalise} />
+        </View>
+        <Button variant="secondary" icon="trash-2" title={a.feed.clearHistory} loading={clearing} onPress={async () => {
+          setClearing(true);
+          try {
+            await clearHistory();
+            toast({ tone: 'success', title: a.feed.cleared });
+          } catch {
+            toast({ tone: 'error', title: t.errors.generic });
+          } finally {
+            setClearing(false);
+          }
+        }} />
       </View>
       {user && (
         <>

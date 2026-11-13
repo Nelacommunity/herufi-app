@@ -16,5 +16,7 @@ export function useAsync<T>(fn: () => Promise<T>, deps: unknown[]) {
   }, []);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { run(); }, deps);
-  return { ...state, reload: () => run(true) };
+  // Stable, so it can be used in effect / focus-effect dependencies.
+  const reload = useCallback(() => run(true), [run]);
+  return { ...state, reload };
 }

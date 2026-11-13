@@ -1,4 +1,7 @@
-import { DarkTheme, DefaultTheme, Stack, ThemeProvider as NavThemeProvider } from 'expo-router';
+import { useEffect } from 'react';
+import { Platform } from 'react-native';
+import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider as NavThemeProvider } from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import { StatusBar } from 'expo-status-bar';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -7,9 +10,24 @@ import { ThemeProvider, useTheme } from '@/theme';
 import { ToastProvider } from '@/providers/toast';
 import { StoreProvider } from '@/providers/store';
 
+/** Tapping a push notification opens the screen it is about (product, group or rewards). */
+function useNotificationTaps() {
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const open = (r: Notifications.NotificationResponse | null) => {
+      const url = r?.notification.request.content.data?.url;
+      if (typeof url === 'string' && url.startsWith('/')) router.push(url as never);
+    };
+    open(Notifications.getLastNotificationResponse());
+    const sub = Notifications.addNotificationResponseReceivedListener(open);
+    return () => sub.remove();
+  }, []);
+}
+
 function Navigator() {
   const { colors, dark } = useTheme();
   const { t, a } = useI18n();
+  useNotificationTaps();
   const base = dark ? DarkTheme : DefaultTheme;
   return (
     <NavThemeProvider value={{ ...base, colors: { ...base.colors, background: colors.background, card: colors.background, text: colors.foreground, border: colors.border, primary: colors.foreground } }}>
@@ -34,6 +52,9 @@ function Navigator() {
         <Stack.Screen name="account/viewed" options={{ title: a.menu.viewed }} />
         <Stack.Screen name="account/profile" options={{ title: a.menu.profile }} />
         <Stack.Screen name="account/settings" options={{ title: a.menu.settings }} />
+        <Stack.Screen name="account/rewards" options={{ title: a.rewards.menu }} />
+        <Stack.Screen name="notifications" options={{ title: a.notifications.title }} />
+        <Stack.Screen name="group/[code]" options={{ title: t.group.title }} />
         <Stack.Screen name="help/index" options={{ title: a.menu.help }} />
         <Stack.Screen name="help/[topic]" options={{ title: '' }} />
       </Stack>

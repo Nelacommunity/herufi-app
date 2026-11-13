@@ -5,15 +5,19 @@ import Animated, { ZoomIn, FadeInDown } from 'react-native-reanimated';
 import { Feather } from '@expo/vector-icons';
 import { Button, Text } from '@/components/ui';
 import { useI18n } from '@/i18n';
-import { formatPrice } from '@/lib/format';
+import { fmt } from '@/i18n/config';
+import { formatDayMonth, formatPrice } from '@/lib/format';
+import { dateOnly, nextShipDate } from '@/lib/shipping';
 import { useStore } from '@/providers/store';
 import { fonts, useTheme } from '@/theme';
 
 export default function Success() {
   const { order, total } = useLocalSearchParams<{ order: string; total?: string }>();
   const { colors } = useTheme();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const s = t.checkout.success;
+  // The order was just placed, so it joins the next batch (the database sets the same date).
+  const shipDate = formatDayMonth(dateOnly(nextShipDate()), locale);
   const { user } = useStore();
   const insets = useSafeAreaInsets();
   const [before, after] = s.body.split('{number}');
@@ -30,6 +34,10 @@ export default function Success() {
             {before}<Text style={{ fontWeight: '700' }}>{order}</Text>{after}
           </Text>
           {total ? <Text variant="h3" style={{ marginTop: 8 }}>{t.summary.total}: {formatPrice(Number(total))}</Text> : null}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+            <Feather name="anchor" size={14} color={colors.muted} />
+            <Text tone="muted">{fmt(t.shipping.batch, { date: shipDate })}</Text>
+          </View>
         </Animated.View>
       </View>
       <View style={{ gap: 10 }}>

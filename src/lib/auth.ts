@@ -9,6 +9,7 @@ export function friendlyAuthError(message: string, e: Dictionary['auth']['errors
   if (/email not confirmed/i.test(message)) return e.unconfirmed;
   if (/already registered/i.test(message)) return e.exists;
   if (/rate limit|too many/i.test(message)) return e.rate;
+  if (/captcha/i.test(message)) return e.captcha;
   if (/password should be|at least 8/i.test(message)) return e.short;
   if (/expired|invalid/i.test(message)) return e.link;
   return message;

@@ -9,6 +9,7 @@ import { plural } from '@/i18n/config';
 import { SORT_OPTIONS, type SortValue } from '@/lib/constants';
 import { formatPrice } from '@/lib/format';
 import { getBrandFacets, getCategories, listProducts, type Filters } from '@/lib/queries';
+import { useStore } from '@/providers/store';
 import { useAsync } from '@/lib/use-async';
 import type { Category, ProductSummary } from '@/lib/types';
 import { radius, useTheme } from '@/theme';
@@ -26,6 +27,7 @@ export function Catalog({ fixedCategory, initial, header, searchLabel }: { fixed
   const c = t.catalog;
   const { width } = useWindowDimensions();
   const cardW = (width - 16 * 2 - 12) / 2;
+  const { audience } = useStore();
 
   const [filters, setFilters] = useState<Filters>({ sort: 'recommended', ...initial, categoryId: fixedCategory?.id ?? initial?.categoryId });
   const [draft, setDraft] = useState<Filters>(filters);
@@ -74,11 +76,11 @@ export function Catalog({ fixedCategory, initial, header, searchLabel }: { fixed
     setFilters((f) => ({ ...f, q: q.trim() || undefined }));
   };
 
-  const key = JSON.stringify(filters);
+  const key = JSON.stringify([filters, audience]);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    listProducts(filters, 1)
+    listProducts(filters, 1, audience)
       .then((r) => { if (!cancelled) setRes({ key, items: r.items, total: r.total, page: 1, error: false }); })
       .catch(() => { if (!cancelled) setRes({ key, items: [], total: 0, page: 1, error: true }); });
     return () => { cancelled = true; };
@@ -93,7 +95,7 @@ export function Catalog({ fixedCategory, initial, header, searchLabel }: { fixed
     if (!res || loading || loadingMore || res.items.length >= res.total) return;
     setLoadingMore(true);
     try {
-      const r = await listProducts(filters, res.page + 1);
+      const r = await listProducts(filters, res.page + 1, audience);
       setRes((prev) => (prev && prev.key === key ? { ...prev, items: [...prev.items, ...r.items], page: prev.page + 1 } : prev));
     } finally {
       setLoadingMore(false);

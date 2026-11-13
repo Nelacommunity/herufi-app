@@ -56,7 +56,44 @@ export function quoteFor(quote: Quote, method: DeliveryMethod): Quote {
   };
 }
 
-export function etaRange(min: number, max: number, locale: 'en' | 'sw') {
-  const add = (n: number) => { const d = new Date(); d.setDate(d.getDate() + n); return d; };
+/** Arrival range, counted from `from` (defaults to today). */
+export function etaRange(min: number, max: number, locale: 'en' | 'sw', from = new Date()) {
+  const add = (n: number) => { const d = new Date(from); d.setDate(d.getDate() + n); return d; };
   return `${formatDayMonth(add(min), locale)} – ${formatDayMonth(add(max), locale)}`;
+}
+
+// Consolidated shipping batches (same rule as the website and next_ship_date() in SQL): goods leave China on the
+// 14th and 28th; an order joins a batch only if placed at least 12 days before it. Dates are Tanzania time (UTC+3).
+export const SHIP_DAYS = [14, 28];
+export const SHIP_CUTOFF_DAYS = 12;
+
+/** Today in Tanzania as [year, monthIndex, day]. East Africa Time has no daylight saving. */
+function eatToday(at: Date): [number, number, number] {
+  const d = new Date(at.getTime() + 3 * 3600_000);
+  return [d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()];
+}
+const iso = (y: number, m: number, d: number) => new Date(Date.UTC(y, m, d)).toISOString().slice(0, 10);
+
+/** The batch an order placed now ships with (YYYY-MM-DD). */
+export function nextShipDate(at = new Date()) {
+  const [y, m, d] = eatToday(at);
+  const today = Date.UTC(y, m, d);
+  for (let i = 0; i < 3; i++) {
+    for (const day of SHIP_DAYS) {
+      const batch = Date.UTC(y, m + i, day);
+      if (today <= batch - SHIP_CUTOFF_DAYS * 864e5) return iso(y, m + i, day);
+    }
+  }
+  return iso(y, m + 1, SHIP_DAYS[0]);
+}
+
+/** Last day an order can be placed to make the batch on `shipDate`. */
+export function shipCutoff(shipDate: string) {
+  return new Date(Date.parse(shipDate) - SHIP_CUTOFF_DAYS * 864e5).toISOString().slice(0, 10);
+}
+
+/** A YYYY-MM-DD date as a local Date at noon (safe for day/month formatting in any timezone). */
+export function dateOnly(date: string) {
+  const [y, m, d] = date.slice(0, 10).split('-').map(Number);
+  return new Date(y, m - 1, d, 12);
 }

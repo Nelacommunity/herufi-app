@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { View } from 'react-native';
 import { router } from 'expo-router';
 import { Feather } from '@expo/vector-icons';
@@ -8,19 +8,23 @@ import { fmt } from '@/i18n/config';
 import { authRedirect } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { useTheme } from '@/theme';
+import { Turnstile, turnstileRequired, type TurnstileHandle } from '@/components/turnstile';
 
 export default function Forgot() {
   const { colors } = useTheme();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const au = t.auth;
+  const [captcha, setCaptcha] = useState<string | null>(null);
+  const turnstile = useRef<TurnstileHandle>(null);
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
 
   async function submit() {
     setBusy(true);
-    await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: authRedirect('/auth/reset') });
+    await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: authRedirect('/auth/reset'), captchaToken: captcha ?? undefined });
     setBusy(false);
+    turnstile.current?.reset();
     setSent(true); // same message either way, so the form can't be used to discover accounts
   }
 
@@ -38,7 +42,8 @@ export default function Forgot() {
           <Text variant="title">{au.forgotTitle}</Text>
           <Text tone="muted">{au.forgotDesc}</Text>
           <Input label={au.email} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" />
-          <Button size="lg" title={au.sendLink} loading={busy} disabled={!email} onPress={submit} />
+          <Turnstile ref={turnstile} onToken={setCaptcha} language={locale} />
+          <Button size="lg" title={au.sendLink} loading={busy} disabled={!email || (turnstileRequired && !captcha)} onPress={submit} />
         </>
       )}
     </View>

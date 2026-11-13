@@ -29,7 +29,7 @@ export default function Bag() {
   const options = base?.shipping_options ?? [];
   const method = resolveMethod(options, delivery);
   const quote = base ? quoteFor(base, method) : null;
-  const blocked = activeLines.some((l) => l.maxQuantity <= 0 || l.quantity > l.maxQuantity);
+  const blocked = activeLines.some((l) => l.unavailable || l.maxQuantity <= 0 || l.quantity > l.maxQuantity || l.quantity < (l.minQuantity ?? 1));
   const sea = options.find((o) => o.method === 'sea' && o.available && o.free && o.list_price > 0);
 
   if (!activeLines.length && !savedLines.length) {
