@@ -1,3 +1,4 @@
+import { uploadPhoto } from '@/lib/upload';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
@@ -44,14 +45,10 @@ function ProfileForm({ initial }: { initial: ProfileRow }) {
     const asset = res.assets[0];
     setUploading(true);
     try {
-      const ext = (asset.mimeType ?? 'image/jpeg').split('/')[1] ?? 'jpeg';
-      const body = await (await fetch(asset.uri)).arrayBuffer();
-      // Avatars live under avatars/<user_id>/… (enforced by storage RLS).
-      const path = `${user!.id}/avatar-${Date.now()}.${ext}`;
-      const { error } = await supabase.storage.from('avatars').upload(path, body, { contentType: asset.mimeType ?? 'image/jpeg' });
+      // Stored under avatars/<user id>/ by the website's upload endpoint.
+      const url = await uploadPhoto('avatar', asset);
+      const { error } = await supabase.from('profiles').update({ avatar_url: url }).eq('user_id', user!.id);
       if (error) throw error;
-      const url = supabase.storage.from('avatars').getPublicUrl(path).data.publicUrl;
-      await supabase.from('profiles').update({ avatar_url: url }).eq('user_id', user!.id);
       setAvatar(url);
       toast({ tone: 'success', title: ac.photoUpdated });
     } catch (e) {
