@@ -53,6 +53,10 @@ function Navigator() {
         <Stack.Screen name="account/profile" options={{ title: a.menu.profile }} />
         <Stack.Screen name="account/settings" options={{ title: a.menu.settings }} />
         <Stack.Screen name="account/rewards" options={{ title: a.rewards.menu }} />
+        <Stack.Screen name="account/quotations" options={{ title: a.x.docs.quotations }} />
+        <Stack.Screen name="account/saved-bags" options={{ title: a.x.bags.title }} />
+        <Stack.Screen name="account/invite" options={{ title: a.x.invite.title }} />
+        <Stack.Screen name="used" options={{ title: a.x.used.title }} />
         <Stack.Screen name="notifications" options={{ title: a.notifications.title }} />
         <Stack.Screen name="group/[code]" options={{ title: t.group.title }} />
         <Stack.Screen name="help/index" options={{ title: a.menu.help }} />

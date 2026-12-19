@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
@@ -10,13 +10,15 @@ import { ShippingOptions } from '@/components/shop/shipping-options';
 import { useQuote } from '@/components/shop/use-quote';
 import { useI18n } from '@/i18n';
 import { fmt } from '@/i18n/config';
-import { cardBrand, COUPON_KEY, isTzMobile, luhn, MOBILE_MONEY, TZ_REGIONS } from '@/lib/constants';
+import { COUPON_KEY, isTzMobile, MOBILE_MONEY, TZ_REGIONS } from '@/lib/constants';
 import { formatPrice } from '@/lib/format';
 import { quoteFor, resolveMethod } from '@/lib/shipping';
 import { readJSON, writeJSON } from '@/lib/storage';
 import { supabase } from '@/lib/supabase';
 import { useAsync } from '@/lib/use-async';
-import type { Address, PaymentMethod } from '@/lib/types';
+import type { Address } from '@/lib/types';
+import { attemptId, orderSetup, paymentStatus, startPayment } from '@/lib/web';
+import * as WebBrowser from 'expo-web-browser';
 import { useStore } from '@/providers/store';
 import { radius, useTheme } from '@/theme';
 
@@ -26,20 +28,23 @@ const EMPTY: AddressForm = { full_name: '', phone: '', line1: '', line2: '', cit
 
 export default function Checkout() {
   const { colors } = useTheme();
-  const { t, a } = useI18n();
+  const { t, a, locale } = useI18n();
+  const x = a.x;
   const c = t.checkout;
   const insets = useSafeAreaInsets();
   const store = useStore();
   const { activeLines, subtotal, user, delivery, setDelivery, applyQuote, clearCart } = store;
 
   const saved = useAsync(async () => {
-    if (!user) return { addresses: [] as Address[], cards: [] as PaymentMethod[] };
-    const [ad, pm] = await Promise.all([
-      supabase.from('addresses').select('*').order('is_default', { ascending: false }),
-      supabase.from('payment_methods').select('*').order('is_default', { ascending: false }),
-    ]);
-    return { addresses: (ad.data ?? []) as Address[], cards: (pm.data ?? []) as PaymentMethod[] };
+    if (!user) return { addresses: [] as Address[] };
+    const ad = await supabase.from('addresses').select('*').order('is_default', { ascending: false });
+    return { addresses: (ad.data ?? []) as Address[] };
   }, [user?.id]);
+  // Deposit payments (website 0028): readable by everyone; null before that migration.
+  const depositSettings = useAsync(async () => {
+    const { data, error } = await supabase.from('payment_settings').select('deposit_enabled, deposit_percent, deposit_min_total, balance_grace_days').maybeSingle();
+    return error || !data ? null : { ...data, deposit_min_total: Number(data.deposit_min_total) } as { deposit_enabled: boolean; deposit_percent: number; deposit_min_total: number; balance_grace_days: number };
+  }, []);
 
   const [step, setStep] = useState<Step>(user?.email ? 2 : 1);
   const [email, setEmail] = useState(user?.email ?? '');
@@ -49,8 +54,10 @@ export default function Checkout() {
   const [payKind, setPayKind] = useState<'mobile' | 'card'>('mobile');
   const [provider, setProvider] = useState<(typeof MOBILE_MONEY)[number]>('M-Pesa');
   const [mobile, setMobile] = useState('');
-  const [cardChoice, setCardId] = useState<string | 'new' | null>(null);
-  const [card, setCard] = useState({ number: '', exp: '', cvc: '', name: '' });
+  const [plan, setPlan] = useState<'full' | 'deposit'>('full');
+  // Set once the order exists: payment can be retried without placing a second order.
+  const [pending, setPending] = useState<{ orderNumber: string; amountDue: number; waiting: boolean; failed: boolean; timedOut: boolean } | null>(null);
+  const polling = useRef(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [coupon, setCoupon] = useState(() => readJSON<string>(COUPON_KEY, ''));
   const [placing, setPlacing] = useState(false);
@@ -58,7 +65,6 @@ export default function Checkout() {
 
   // Default to the shopper's default saved address/card until they pick something else.
   const addressId = addressChoice ?? (saved.data?.addresses.find((x) => x.is_default) ?? saved.data?.addresses[0])?.id ?? 'new';
-  const cardId = cardChoice ?? (saved.data?.cards.find((x) => x.is_default) ?? saved.data?.cards[0])?.id ?? 'new';
 
   const { quote: base, loading } = useQuote(activeLines, coupon);
   useEffect(() => { if (base) applyQuote(base.lines); }, [base, applyQuote]);
@@ -76,10 +82,14 @@ export default function Checkout() {
   const shipTo = addressId !== 'new' && savedAddress
     ? { full_name: savedAddress.full_name, line1: savedAddress.line1, line2: savedAddress.line2 ?? '', city: savedAddress.city, region: savedAddress.region ?? '', postal_code: savedAddress.postal_code ?? '', country: 'TZ', phone: savedAddress.phone ?? '' }
     : { ...address, country: 'TZ' };
-  const savedCard = saved.data?.cards.find((x) => x.id === cardId);
-  const payment = payKind === 'mobile'
-    ? { brand: provider, last4: mobile.replace(/\D/g, '').slice(-4) }
-    : cardId !== 'new' && savedCard ? { brand: savedCard.brand, last4: savedCard.last4 } : { brand: cardBrand(card.number), last4: card.number.replace(/\D/g, '').slice(-4) };
+  // Only a label is stored on the order; card details are entered on Snippe's hosted page, never in the app.
+  const payPhone = payKind === 'mobile' ? mobile : shipTo.phone;
+  const payment = payKind === 'mobile' ? { brand: provider, last4: mobile.replace(/\D/g, '').slice(-4) } : { brand: 'Card', last4: '' };
+  const ds = depositSettings.data;
+  const canDeposit = Boolean(quote && ds?.deposit_enabled && quote.total >= ds.deposit_min_total);
+  const effectivePlan = canDeposit ? plan : 'full';
+  const depositAmount = quote && ds ? Math.ceil((quote.total * ds.deposit_percent) / 100) : 0;
+  const dueNow = pending?.amountDue ?? (quote ? (effectivePlan === 'deposit' ? depositAmount : quote.total) : 0);
 
   const next = (s: Step) => { setErrors({}); setStep(s); };
 
@@ -94,62 +104,97 @@ export default function Checkout() {
     }
     if (s === 4) {
       if (payKind === 'mobile' && !isTzMobile(mobile)) e.mobile = c.errors.mobile;
-      if (payKind === 'card' && cardId === 'new') {
-        const [m, y] = card.exp.split('/').map((v) => Number(v.trim()));
-        if (!luhn(card.number)) e.number = c.errors.cardNumber;
-        if (!m || m > 12 || !y || new Date(2000 + (y % 100), m) <= new Date()) e.exp = c.errors.expiry;
-        if (!/^\d{3,4}$/.test(card.cvc)) e.cvc = c.errors.cvc;
-        if (card.name.trim().length < 2) e.name = c.errors.cardName;
-      }
+      if (payKind === 'card' && !isTzMobile(shipTo.phone)) e.mobile = c.errors.phone;
     }
     setErrors(e);
     return !Object.keys(e).length;
   }
 
+  /** Waits for Snippe to settle the payment (the website's webhook, or its direct check), then finishes. */
+  async function waitForPayment(orderNumber: string) {
+    if (polling.current) return;
+    polling.current = true;
+    const started = Date.now();
+    try {
+      while (Date.now() - started < 120_000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const status = await paymentStatus(orderNumber, email.trim());
+        if (status === 'paid') {
+          writeJSON(COUPON_KEY, null);
+          clearCart();
+          router.replace({ pathname: '/checkout/success', params: { order: orderNumber, total: String(pending?.amountDue ?? dueNow) } });
+          return;
+        }
+        if (status === 'failed') { setPending((p) => p && { ...p, waiting: false, failed: true }); return; }
+      }
+      setPending((p) => p && { ...p, waiting: false, timedOut: true });
+    } finally {
+      polling.current = false;
+    }
+  }
+
+  async function pay(orderNumber: string, amountDue: number) {
+    setPending({ orderNumber, amountDue, waiting: false, failed: false, timedOut: false });
+    const res = await startPayment({ orderNumber, email: email.trim(), kind: payKind, phone: payPhone, attemptId: attemptId() });
+    if (!res.ok) { setSubmitError(res.error); return; }
+    if (payKind === 'card') {
+      if (!res.data.paymentUrl) { setSubmitError(c.errors.generic); return; }
+      setPending({ orderNumber, amountDue, waiting: true, failed: false, timedOut: false });
+      await WebBrowser.openBrowserAsync(res.data.paymentUrl);
+    } else {
+      setPending({ orderNumber, amountDue, waiting: true, failed: false, timedOut: false });
+    }
+    void waitForPayment(orderNumber);
+  }
+
   async function placeOrder() {
     setPlacing(true);
     setSubmitError(null);
-    const { data, error } = await supabase.rpc('place_order', {
-      items: activeLines.map((l) => ({ product_id: l.productId, variant_id: l.variantId, quantity: l.quantity })),
-      email: email.trim(),
-      shipping_address: shipTo,
-      delivery_method: method,
-      payment,
-      coupon_code: quote?.coupon_code ?? null,
-    });
-    setPlacing(false);
-    if (error) {
-      const m = error.message;
-      const stock = m.match(/OUT_OF_STOCK:(\d+):(.+)$/);
-      const minQty = m.match(/MIN_QTY:(\d+):(.+)$/);
-      setSubmitError(stock ? fmt(c.errors.outOfStock, { n: stock[1], name: stock[2] })
-        : minQty ? fmt(c.errors.minQuantity, { n: minQty[1], name: minQty[2] })
-        : m.includes('DELIVERY_UNAVAILABLE') ? c.errors.deliveryUnavailable
-        : m.includes('UNAVAILABLE') ? c.errors.notForAccount
-        : m.includes('INVALID_ADDRESS') ? c.errors.address
-        : m.includes('EMPTY_BAG') ? c.errors.emptyBag
-        : m.includes('SUSPENDED') ? c.errors.suspended
-        : m.includes('TOO_MANY_PENDING') ? c.errors.tooManyPending
-        : m.includes('BUSY') ? c.errors.busy
-        : m.startsWith('COUPON:') ? t.summary.coupon.invalid : c.errors.generic);
-      return;
+    try {
+      // Retrying after a failed payment reuses the order that already exists.
+      if (pending) { await pay(pending.orderNumber, pending.amountDue); return; }
+      const { data, error } = await supabase.rpc('place_order', {
+        items: activeLines.map((l) => ({ product_id: l.productId, variant_id: l.variantId, quantity: l.quantity })),
+        email: email.trim(),
+        shipping_address: shipTo,
+        delivery_method: method,
+        payment,
+        coupon_code: quote?.coupon_code ?? null,
+      });
+      if (error) {
+        const m = error.message;
+        const stock = m.match(/OUT_OF_STOCK:(\d+):(.+)$/);
+        const moq = m.match(/BELOW_MOQ:(\d+):(\d+):(.+)$/);
+        setSubmitError(stock ? fmt(c.errors.outOfStock, { n: stock[1], name: stock[2] })
+          : moq ? fmt(c.errors.minQuantity, { n: moq[1], name: moq[3] })
+          : m.includes('DELIVERY_UNAVAILABLE') ? c.errors.deliveryUnavailable
+          : m.includes('INVALID_ADDRESS') ? c.errors.address
+          : m.includes('EMPTY_BAG') ? c.errors.emptyBag
+          : m.includes('SUSPENDED') ? c.errors.suspended
+          : m.includes('TOO_MANY_PENDING') ? c.errors.tooManyPending
+          : m.includes('BUSY') ? c.errors.busy
+          : m.startsWith('COUPON:') ? t.summary.coupon.invalid : c.errors.generic);
+        return;
+      }
+      // Save the new address for signed-in shoppers (best effort).
+      if (user && addressId === 'new') {
+        const { count } = await supabase.from('addresses').select('id', { count: 'exact', head: true });
+        await supabase.from('addresses').insert({ ...shipTo, line2: shipTo.line2 || null, postal_code: shipTo.postal_code || null, user_id: user.id, label: 'Home', is_default: !count });
+      }
+      const order = data as { order_number: string; total: number };
+      // Language for emails and the deposit plan are set by the website (it holds the keys); then pay.
+      const setup = await orderSetup(order.order_number, email.trim(), effectivePlan, locale);
+      await pay(order.order_number, setup.ok ? setup.amountDue : Number(order.total));
+    } finally {
+      setPlacing(false);
     }
-    // Save the new address for signed-in shoppers (best effort).
-    if (user && addressId === 'new') {
-      const { count } = await supabase.from('addresses').select('id', { count: 'exact', head: true });
-      await supabase.from('addresses').insert({ ...shipTo, line2: shipTo.line2 || null, postal_code: shipTo.postal_code || null, user_id: user.id, label: 'Home', is_default: !count });
-    }
-    writeJSON(COUPON_KEY, null);
-    clearCart();
-    const order = data as { order_number: string; total: number };
-    router.replace({ pathname: '/checkout/success', params: { order: order.order_number, total: String(order.total) } });
   }
 
   const steps: { n: Step; title: string; summary?: string }[] = [
     { n: 1, title: c.steps.contact, summary: email },
     { n: 2, title: c.steps.address, summary: shipTo.full_name ? `${shipTo.full_name}, ${shipTo.line1}, ${shipTo.city}` : undefined },
     { n: 3, title: c.steps.delivery, summary: t.shipping.methods[method]?.label },
-    { n: 4, title: c.steps.payment, summary: payment.last4 ? fmt(c.endingIn, payment) : undefined },
+    { n: 4, title: c.steps.payment, summary: payment.last4 ? fmt(c.endingIn, payment) : payKind === 'card' ? c.card : undefined },
     { n: 5, title: c.steps.review },
   ];
 
@@ -218,7 +263,15 @@ export default function Checkout() {
 
               {open && s.n === 4 && (
                 <View style={styles.body}>
-                  <View style={[styles.demo, { backgroundColor: colors.accentSoft }]}><Feather name="lock" size={14} color={colors.accent} /><Text variant="small" tone="accent" style={{ flex: 1 }}>{c.demoNote}</Text></View>
+                  {canDeposit && ds && quote && (
+                    <View style={{ gap: 8 }}>
+                      <Text variant="label">{x.deposit.howToPay}</Text>
+                      <Option selected={effectivePlan === 'full'} onPress={() => !pending && setPlan('full')} title={x.deposit.payFull} text={fmt(x.deposit.payFullDesc, { amount: formatPrice(quote.total) })} />
+                      <Option selected={effectivePlan === 'deposit'} onPress={() => !pending && setPlan('deposit')} title={fmt(x.deposit.payDeposit, { percent: ds.deposit_percent })}
+                        text={fmt(x.deposit.payDepositDesc, { deposit: formatPrice(depositAmount), balance: formatPrice(quote.total - depositAmount) })} />
+                      {effectivePlan === 'deposit' && <Text variant="small" tone="muted">{fmt(x.deposit.terms, { days: ds.balance_grace_days })}</Text>}
+                    </View>
+                  )}
                   <View style={[styles.segment, { backgroundColor: colors.surface2 }]}>
                     {(['mobile', 'card'] as const).map((k) => (
                       <Pressable key={k} onPress={() => { setPayKind(k); setErrors({}); }} style={[styles.segBtn, payKind === k && { backgroundColor: colors.surface }]}>
@@ -236,28 +289,12 @@ export default function Checkout() {
                       <Input label={c.mobileNumber} value={mobile} onChangeText={setMobile} keyboardType="phone-pad" placeholder="07XX XXX XXX" error={errors.mobile} hint={c.mobileHint} />
                     </View>
                   ) : (
-                    <View style={{ gap: 12 }}>
-                      {(saved.data?.cards.length ?? 0) > 0 && (
-                        <View style={{ gap: 8 }}>
-                          {saved.data!.cards.map((cd) => <Option key={cd.id} selected={cardId === cd.id} onPress={() => setCardId(cd.id)} title={`${cd.brand} •••• ${cd.last4}`} text={fmt(c.expires, { date: `${String(cd.exp_month).padStart(2, '0')}/${String(cd.exp_year).slice(-2)}` })} />)}
-                          <Option selected={cardId === 'new'} onPress={() => setCardId('new')} title={c.useNewCard} />
-                        </View>
-                      )}
-                      {cardId === 'new' && (
-                        <>
-                          <Input label={c.cardNumber} value={card.number} keyboardType="number-pad" placeholder="4242 4242 4242 4242" error={errors.number}
-                            onChangeText={(v) => setCard({ ...card, number: v.replace(/\D/g, '').slice(0, 19).replace(/(.{4})/g, '$1 ').trim() })} />
-                          <View style={{ flexDirection: 'row', gap: 10 }}>
-                            <Input containerStyle={{ flex: 1 }} label={c.expiry} value={card.exp} keyboardType="number-pad" placeholder="MM / YY" error={errors.exp}
-                              onChangeText={(v) => { const d = v.replace(/\D/g, '').slice(0, 4); setCard({ ...card, exp: d.length > 2 ? `${d.slice(0, 2)} / ${d.slice(2)}` : d }); }} />
-                            <Input containerStyle={{ flex: 1 }} label={c.cvc} value={card.cvc} keyboardType="number-pad" placeholder="CVC" error={errors.cvc} secureTextEntry
-                              onChangeText={(v) => setCard({ ...card, cvc: v.replace(/\D/g, '').slice(0, 4) })} />
-                          </View>
-                          <Input label={c.nameOnCard} value={card.name} onChangeText={(v) => setCard({ ...card, name: v })} error={errors.name} />
-                        </>
-                      )}
+                    <View style={[styles.demo, { backgroundColor: colors.surface2 }]}>
+                      <Feather name="lock" size={14} color={colors.foreground} />
+                      <Text variant="small" style={{ flex: 1 }}>{x.pay.cardNote}</Text>
                     </View>
                   )}
+                  {errors.mobile && payKind === 'card' ? <Text variant="small" tone="sale">{errors.mobile}</Text> : null}
                   <Button title={c.reviewOrder} onPress={() => validate(4) && next(5)} />
                 </View>
               )}
@@ -276,9 +313,26 @@ export default function Checkout() {
                   ))}
                   <OrderSummary quote={quote} loading={loading} fallbackSubtotal={subtotal} coupon={coupon}
                     onCoupon={(v) => { setCoupon(v); writeJSON(COUPON_KEY, v || null); }} shippingLabel={`${t.summary.shipping} (${t.shipping.methods[method]?.label ?? method})`} />
+                  {effectivePlan === 'deposit' && quote && (
+                    <View style={[styles.demo, { backgroundColor: colors.surface2, flexDirection: 'column', alignItems: 'stretch', gap: 4 }]}>
+                      <Text variant="label">{fmt(x.pay.payNow, { amount: formatPrice(dueNow) })}</Text>
+                      <Text variant="small" tone="muted">{x.deposit.balanceDue}: {formatPrice(quote.total - dueNow)} · {x.deposit.balanceNotDue}</Text>
+                    </View>
+                  )}
                   {submitError && <View style={[styles.demo, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{submitError}</Text></View>}
+                  {pending?.waiting && (
+                    <View style={[styles.demo, { backgroundColor: colors.accentSoft, alignItems: 'flex-start' }]}>
+                      <Feather name="smartphone" size={16} color={colors.accent} />
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text variant="label" tone="accent">{payKind === 'mobile' ? x.pay.waitingTitle : x.pay.checking}</Text>
+                        <Text variant="small" tone="accent">{payKind === 'mobile' ? fmt(x.pay.waitingBody, { phone: mobile }) : x.pay.cardReturn}</Text>
+                      </View>
+                    </View>
+                  )}
+                  {pending?.failed && <View style={[styles.demo, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{x.pay.failed}</Text></View>}
+                  {pending?.timedOut && <View style={[styles.demo, { backgroundColor: colors.surface2 }]}><Text variant="small">{x.pay.timeout}</Text></View>}
                   {blocked && !submitError && <Pressable onPress={() => router.navigate('/bag')}><Text tone="sale">{c.unavailable} <Text tone="sale" style={{ textDecorationLine: 'underline' }}>{c.updateBag}</Text></Text></Pressable>}
-                  <Button size="lg" icon="lock" title={`${c.placeOrder}${quote ? ` · ${formatPrice(quote.total)}` : ''}`} loading={placing} disabled={blocked || !quote || loading || !quote.shipping_available} onPress={placeOrder} />
+                  <Button size="lg" icon="lock" title={pending ? x.pay.retry : `${c.placeOrder}${quote ? ` · ${formatPrice(dueNow)}` : ''}`} loading={placing || Boolean(pending?.waiting)} disabled={blocked || !quote || loading || !quote.shipping_available || Boolean(pending?.waiting)} onPress={placeOrder} />
                   <Text variant="small" tone="subtle" style={{ textAlign: 'center' }}>
                     {c.agree.split(/(\{terms\}|\{refunds\}|\{privacy\})/).map((part, i) => {
                       const link = ({ '{terms}': ['terms', c.termsLink], '{refunds}': ['refunds', c.refundsLink], '{privacy}': ['privacy', c.privacyLink] } as Record<string, [string, string]>)[part];

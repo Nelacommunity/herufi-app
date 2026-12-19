@@ -31,6 +31,10 @@ export default function Account() {
 
   const items: Item[] = [
     { icon: 'package', label: a.menu.orders, href: '/account/orders', auth: true },
+    { icon: 'file-text', label: a.x.docs.quotations, href: '/account/quotations', auth: true },
+    { icon: 'shopping-bag', label: a.x.bags.title, href: '/account/saved-bags', auth: true },
+    { icon: 'users', label: a.x.invite.title, href: '/account/invite', auth: true },
+    { icon: 'refresh-cw', label: a.x.used.title, href: '/used' },
     { icon: 'gift', label: a.rewards.menu, href: '/account/rewards' },
     { icon: 'bell', label: a.notifications.title, href: '/notifications', auth: true },
     { icon: 'map-pin', label: a.menu.addresses, href: '/account/addresses', auth: true },

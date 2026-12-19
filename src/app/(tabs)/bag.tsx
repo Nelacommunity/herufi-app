@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { Button, EmptyState, Text } from '@/components/ui';
 import { CartLineRow } from '@/components/shop/cart-line';
+import { BagExtras } from '@/components/shop/bag-extras';
 import { OrderSummary } from '@/components/shop/order-summary';
 import { ShippingOptions } from '@/components/shop/shipping-options';
 import { useQuote } from '@/components/shop/use-quote';
@@ -62,6 +63,7 @@ export default function Bag() {
               shippingLabel={`${t.summary.shipping} (${t.shipping.methods[method]?.label ?? method})`} />
             {error && <Text tone="sale">{t.summary.quoteError}</Text>}
             {blocked && <Text tone="sale">{c.unavailable}</Text>}
+            <BagExtras delivery={method} coupon={quote?.coupon_code ?? null} disabled={blocked || loading || !quote} />
           </>
         )}
 

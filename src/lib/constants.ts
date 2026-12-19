@@ -2,9 +2,9 @@ import type { DeliveryMethod, OrderStatus } from '@/lib/types';
 
 export const SITE = {
   name: 'Herufi',
-  url: process.env.EXPO_PUBLIC_SITE_URL ?? 'https://herufi.co.tz',
-  email: 'hello@herufi.co.tz',
-  phone: '+255 754 000 123',
+  url: process.env.EXPO_PUBLIC_SITE_URL ?? 'https://www.herufi.shop',
+  email: 'support@herufi.shop',
+  phone: '+86 139 9851 2986',
 };
 
 export const PAGE_SIZE = 20;

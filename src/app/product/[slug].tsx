@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, Share, StyleSheet, View } from 'react-native';
+import { ConditionReport, PriceRequest } from '@/components/shop/used-and-requests';
 import { Image } from 'expo-image';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -202,6 +203,8 @@ export default function ProductScreen() {
           {audience === 'retail' && <GroupDeal productId={product.id} price={product.price} extra={extra} inStock={available} />}
           <Text variant="small" tone="muted">{p.taxNote} {p.payNote}</Text>
           <Text tone="muted">{product.description.split('. ').slice(0, 2).join('. ')}{product.description.split('. ').length > 2 ? '.' : ''}</Text>
+          <ConditionReport productId={product.id} />
+          {product.wholesale && <PriceRequest productId={product.id} suggested={(product.min_qty ?? 1) * 10} />}
 
           {groups.length > 0 && (
             <View style={{ gap: 16 }}>

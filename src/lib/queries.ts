@@ -38,8 +38,9 @@ export function toSummary(row: any): ProductSummary {
     sale_mode: row.is_wholesale ? 'wholesale' : 'retail',
     wholesale_price: row.is_wholesale ? Number(row.price) : null,
     wholesale_min_qty: Number(row.moq ?? 1),
-    min_qty: 1,
-    wholesale: false,
+    // Wholesale products come back only for approved wholesalers (row-level security): MOQ and bulk caps apply.
+    min_qty: row.is_wholesale ? Math.max(1, Number(row.moq ?? 1)) : 1,
+    wholesale: Boolean(row.is_wholesale),
   };
 }
 
