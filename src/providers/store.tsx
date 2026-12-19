@@ -21,7 +21,7 @@ const DELIVERY_KEY = 'herufi:delivery';
 const RETAIL_MAX = 99;
 const MAX_QTY = 10000;
 
-export type BusinessDetails = { account_type: AccountType; business_name: string | null; business_tin: string | null };
+export type BusinessDetails = { account_type: AccountType; business_name: string | null; business_tin: string | null; wholesale_status?: 'none' | 'pending' | 'approved' | 'rejected' };
 
 export type SessionUser = { id: string; email?: string; name: string | null };
 
@@ -116,10 +116,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         .select('product_id, variant_id, quantity, saved_for_later, product:products(name, slug, brand, price, compare_at_price, stock_quantity, images:product_images(image_url, sort_order)), variant:product_variants(name, value, additional_price, stock_quantity)')
         .order('created_at'),
       supabase.from('wishlist_items').select('product_id').order('created_at', { ascending: false }),
-      // account_type arrives with 0015; before that everyone shops retail.
-      supabase.from('profiles').select('account_type, business_name, business_tin').eq('user_id', u.id).maybeSingle(),
+      // Wholesale accounts (website 0026): staff approve them; until then everyone shops retail.
+      supabase.from('profiles').select('wholesale_status, business_name, business_tin').eq('user_id', u.id).maybeSingle(),
     ]);
-    if (!profile.error && profile.data) setAccount({ ...PERSONAL, ...(profile.data as Partial<BusinessDetails>) } as BusinessDetails);
+    if (!profile.error && profile.data) {
+      const w = profile.data as { wholesale_status?: BusinessDetails['wholesale_status']; business_name: string | null; business_tin: string | null };
+      setAccount({ account_type: w.wholesale_status === 'approved' ? 'business' : 'personal', business_name: w.business_name, business_tin: w.business_tin, wholesale_status: w.wholesale_status ?? 'none' });
+    }
     if (!cart.error) {
       let lines = (cart.data ?? []).map(rowToLine).filter((l): l is CartLine => Boolean(l));
       // Show the chosen variant's photo (migration 0011). Fetched separately so older databases still load the bag.
@@ -262,12 +265,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const setAccountType = useCallback(async (next: BusinessDetails): Promise<string | null> => {
     const u = userRef.current;
     if (!u) return tRef.current.errors.signInAgain;
-    const row = next.account_type === 'business'
-      ? { account_type: 'business', business_name: next.business_name?.trim() || null, business_tin: next.business_tin?.trim() || null }
-      : { account_type: 'personal' };
-    const { error } = await supabase.from('profiles').update(row).eq('user_id', u.id);
-    if (error) return error.message;
-    setAccount((a) => ({ ...a, ...row } as BusinessDetails));
+    // Business accounts are wholesale accounts, approved by Herufi staff (same as the website's /wholesale/apply).
+    if (next.account_type !== 'business') return null;
+    const name = next.business_name?.trim() ?? '';
+    if (name.length < 2) return tRef.current.errors.checkFields ?? 'Enter your business name';
+    const { error } = await supabase.rpc('apply_wholesale', { p_business_name: name, p_business_type: 'Retail shop', p_business_tin: next.business_tin?.trim() || null, p_message: 'Applied from the Herufi app' });
+    if (error) return error.message.includes('ALREADY') ? 'Your wholesale account is already approved or under review.' : error.message;
+    setAccount((a) => ({ ...a, business_name: name, business_tin: next.business_tin?.trim() || null, wholesale_status: 'pending' }));
     return null;
   }, []);
 

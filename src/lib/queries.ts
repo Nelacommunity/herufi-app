@@ -5,7 +5,7 @@ import type { Audience, Category, Order, Product, ProductImage, ProductQuestion,
 
 export const SUMMARY_SELECT =
   'id, slug, name, brand, price, compare_at_price, discount_percent, rating, review_count, stock_quantity, is_featured, created_at, ' +
-  'sale_mode, wholesale_price, wholesale_min_qty, ' +
+  'is_wholesale, moq, order_multiple, price_tiers, ' +
   'category:categories(id, name, slug), images:product_images(id, image_url, alt_text, sort_order), ' +
   'variants:product_variants(id, name, value, additional_price, stock_quantity, sort_order)';
 const PRODUCT_SELECT = `${SUMMARY_SELECT}, description, details, specifications, sku, sales_count, is_active, updated_at, weight_kg, length_cm, width_cm, height_cm, volume_cbm, shipping_methods`;
@@ -33,9 +33,11 @@ export function toSummary(row: any): ProductSummary {
     variants: ((row.variants ?? []) as any[])
       .map((v): ProductVariant => ({ ...v, additional_price: Number(v.additional_price), stock_quantity: Number(v.stock_quantity) }))
       .sort(bySort),
-    sale_mode: row.sale_mode ?? 'retail',
-    wholesale_price: row.wholesale_price == null ? null : Number(row.wholesale_price),
-    wholesale_min_qty: Number(row.wholesale_min_qty ?? 1),
+    // Website wholesale model (0026): a product is retail or wholesale-only; the database shows each shopper only
+    // the kind they may buy (approved wholesalers see wholesale, everyone else retail).
+    sale_mode: row.is_wholesale ? 'wholesale' : 'retail',
+    wholesale_price: row.is_wholesale ? Number(row.price) : null,
+    wholesale_min_qty: Number(row.moq ?? 1),
     min_qty: 1,
     wholesale: false,
   };
@@ -43,7 +45,7 @@ export function toSummary(row: any): ProductSummary {
 
 /** Sale modes a shopper can buy: business accounts see wholesale products, everyone else retail (0015). */
 export function audienceModes(audience: Audience): SaleMode[] {
-  return audience === 'wholesale' ? ['wholesale', 'both'] : ['retail', 'both'];
+  return audience === 'wholesale' ? ['wholesale'] : ['retail'];
 }
 
 export function sellsTo(p: Pick<ProductSummary, 'sale_mode'>, audience: Audience) {
@@ -104,7 +106,7 @@ export async function getCategories(): Promise<Category[]> {
 export type Section = 'trending' | 'new' | 'bestsellers' | 'deals' | 'top-rated';
 
 export async function getSection(section: Section, limit = 8, audience: Audience = 'retail'): Promise<ProductSummary[]> {
-  let q = supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).in('sale_mode', audienceModes(audience));
+  let q = supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true);
   if (section === 'trending') q = q.eq('is_featured', true).order('sales_count', { ascending: false });
   if (section === 'new') q = q.order('created_at', { ascending: false });
   if (section === 'bestsellers') q = q.order('sales_count', { ascending: false });
@@ -134,7 +136,7 @@ export async function listProducts(f: Filters, page = 1, audience: Audience = 'r
   let query = (q
     ? supabase.rpc('search_products', { q }, { count: 'exact' }).select(SUMMARY_SELECT)
     : supabase.from('products').select(SUMMARY_SELECT, { count: 'exact' }).eq('is_active', true)
-  ).in('sale_mode', audienceModes(audience));
+  );
   if (f.categoryId) query = query.eq('category_id', f.categoryId);
   if (f.brands?.length) query = query.in('brand', f.brands);
   if (f.minPrice != null) query = query.gte(priceCol, f.minPrice);
@@ -182,7 +184,7 @@ export async function getProductBySlug(slug: string): Promise<Product | null> {
 }
 
 export async function getRelated(product: Product, limit = 8, audience: Audience = 'retail') {
-  const { data } = await supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).in('sale_mode', audienceModes(audience)).neq('id', product.id)
+  const { data } = await supabase.from('products').select(SUMMARY_SELECT).eq('is_active', true).neq('id', product.id)
     .eq('category_id', product.category?.id ?? '00000000-0000-0000-0000-000000000000').order('sales_count', { ascending: false }).limit(limit);
   return ((data ?? []) as unknown[]).map((r) => forAudience(toSummary(r), audience));
 }
@@ -201,7 +203,7 @@ export async function getQuestions(productId: string): Promise<ProductQuestion[]
 export async function fetchProductsByIds(ids: string[], audience?: Audience): Promise<ProductSummary[]> {
   if (!ids.length) return [];
   let query = supabase.from('products').select(SUMMARY_SELECT).in('id', ids).eq('is_active', true);
-  if (audience) query = query.in('sale_mode', audienceModes(audience));
+  if (audience) query = query;
   const { data, error } = await query;
   if (error) throw error;
   const map = new Map(((data ?? []) as unknown[]).map((r) => { const p = forAudience(toSummary(r), audience ?? 'retail'); return [p.id, p]; }));
