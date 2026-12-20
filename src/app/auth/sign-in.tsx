@@ -8,6 +8,11 @@ import { authRedirect, friendlyAuthError } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
 import { radius, useTheme } from '@/theme';
 import { Turnstile, turnstileRequired, type TurnstileHandle } from '@/components/turnstile';
+import { isTzMobile } from '@/lib/constants';
+
+/** Phone sign-in by SMS code (Supabase Phone provider + the website's Send SMS hook through Acyrx Notify). */
+const PHONE_AUTH = process.env.EXPO_PUBLIC_PHONE_AUTH_ENABLED === 'true';
+const toE164 = (raw: string) => { const d = raw.replace(/\D/g, ''); return `+255${d.startsWith('255') ? d.slice(3) : d.replace(/^0/, '')}`; };
 
 export default function SignIn() {
   const { colors } = useTheme();
@@ -16,7 +21,9 @@ export default function SignIn() {
   const turnstile = useRef<TurnstileHandle>(null);
   const captchaToken = captcha ?? undefined;
   const au = t.auth;
-  const [method, setMethod] = useState<'password' | 'link'>('password');
+  const [method, setMethod] = useState<'password' | 'link' | 'phone'>('password');
+  const [phone, setPhone] = useState('');
+  const pa = a.x.phoneAuth;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
@@ -34,6 +41,11 @@ export default function SignIn() {
         const { error: e } = await supabase.auth.signInWithPassword({ email: email.trim(), password, options: { captchaToken } });
         if (e) throw e;
         done();
+      } else if (method === 'phone') {
+        if (!isTzMobile(phone)) { setError(pa.badPhone); return; }
+        const { error: e } = await supabase.auth.signInWithOtp({ phone: toE164(phone), options: { shouldCreateUser: true, captchaToken, data: { locale } } });
+        if (e) { setError(/rate|too many|seconds/i.test(e.message) ? au.errors.rate : pa.failed); return; }
+        setSent(true);
       } else {
         const { error: e } = await supabase.auth.signInWithOtp({ email: email.trim(), options: { emailRedirectTo: authRedirect(), shouldCreateUser: true, captchaToken } });
         if (e) throw e;
@@ -50,9 +62,11 @@ export default function SignIn() {
   async function verify() {
     setBusy(true);
     setError(null);
-    const { error: e } = await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: 'email' });
+    const { error: e } = method === 'phone'
+      ? await supabase.auth.verifyOtp({ phone: toE164(phone), token: code.trim(), type: 'sms' })
+      : await supabase.auth.verifyOtp({ email: email.trim(), token: code.trim(), type: 'email' });
     setBusy(false);
-    if (e) return setError(friendlyAuthError(e.message, au.errors));
+    if (e) return setError(method === 'phone' ? pa.badCode : friendlyAuthError(e.message, au.errors));
     done();
   }
 
@@ -67,22 +81,24 @@ export default function SignIn() {
 
         {sent ? (
           <View style={{ gap: 14 }}>
-            <Text tone="muted">{fmt(a.codeSent, { email })}</Text>
+            <Text tone="muted">{method === 'phone' ? fmt(pa.sent, { phone }) : fmt(a.codeSent, { email })}</Text>
             <Input label={a.code} value={code} onChangeText={(v) => setCode(v.replace(/\D/g, '').slice(0, 6))} keyboardType="number-pad" autoComplete="one-time-code" textContentType="oneTimeCode" />
             {error && <Text tone="sale">{error}</Text>}
             <Button title={a.verify} loading={busy} disabled={code.length < 6} onPress={verify} />
-            <Button variant="ghost" title={au.useDifferent} onPress={() => { setSent(false); setCode(''); }} />
+            <Button variant="ghost" title={method === 'phone' ? pa.change : au.useDifferent} onPress={() => { setSent(false); setCode(''); }} />
           </View>
         ) : (
           <>
             <View style={[styles.segment, { backgroundColor: colors.surface2 }]}>
-              {(['password', 'link'] as const).map((m) => (
+              {(['password', 'link', ...(PHONE_AUTH ? ['phone'] as const : [])] as const).map((m) => (
                 <Pressable key={m} onPress={() => { setMethod(m); setError(null); }} style={[styles.seg, method === m && { backgroundColor: colors.surface }]}>
-                  <Text variant="label">{m === 'password' ? au.password : au.emailLink}</Text>
+                  <Text variant="label">{m === 'password' ? au.password : m === 'link' ? au.emailLink : pa.tab}</Text>
                 </Pressable>
               ))}
             </View>
-            <Input label={au.email} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" />
+            {method === 'phone'
+              ? <Input label={pa.number} value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" placeholder="07XX XXX XXX" hint={pa.hint} />
+              : <Input label={au.email} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" />}
             {method === 'password' && (
               <Input label={au.password} value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" textContentType="password" />
             )}
@@ -91,7 +107,7 @@ export default function SignIn() {
             )}
             <Turnstile ref={turnstile} onToken={setCaptcha} language={locale} />
             {error && <View style={[styles.error, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{error}</Text></View>}
-            <Button size="lg" title={method === 'password' ? au.signIn : au.emailMeLink} loading={busy} disabled={!email || (method === 'password' && !password) || (turnstileRequired && !captcha)} onPress={submit} />
+            <Button size="lg" title={method === 'password' ? au.signIn : method === 'phone' ? pa.send : au.emailMeLink} loading={busy} disabled={(method === 'phone' ? !phone : !email) || (method === 'password' && !password) || (turnstileRequired && !captcha)} onPress={submit} />
             {method === 'link' && <Pressable onPress={() => setSent(true)} disabled={!email}><Text variant="small" tone="muted" style={{ textAlign: 'center' }}>{a.enterCode}</Text></Pressable>}
             <Pressable onPress={() => router.replace('/auth/sign-up')} style={{ alignItems: 'center', paddingTop: 8 }}>
               <Text tone="muted">{au.newHere} <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>{au.createLink}</Text></Text>

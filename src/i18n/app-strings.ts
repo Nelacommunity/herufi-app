@@ -114,6 +114,17 @@ const en = {
     ],
   },
   x: {
+    phoneAuth: {
+      tab: 'Phone',
+      number: 'Phone number',
+      hint: "We'll text you a 6-digit code. New numbers get a new account.",
+      send: 'Send code',
+      sent: 'We sent a code to {phone}. It expires in 10 minutes.',
+      badPhone: 'Enter a Tanzanian mobile number, e.g. 0754 123 456.',
+      badCode: 'That code is wrong or has expired.',
+      failed: "We couldn't send the code. Please try again in a minute.",
+      change: 'Use a different number',
+    },
     profile: {
       title: 'Complete your profile',
       desc: 'Add your phone number and where you live so we can deliver your orders and call you when they arrive.',
@@ -353,6 +364,17 @@ const sw: typeof en = {
     ],
   },
   x: {
+    phoneAuth: {
+      tab: 'Simu',
+      number: 'Namba ya simu',
+      hint: 'Tutakutumia msimbo wa tarakimu 6 kwa SMS. Namba mpya inapata akaunti mpya.',
+      send: 'Tuma msimbo',
+      sent: 'Tumetuma msimbo kwa {phone}. Unaisha baada ya dakika 10.',
+      badPhone: 'Weka namba ya simu ya Tanzania, mfano 0754 123 456.',
+      badCode: 'Msimbo huo si sahihi au umeisha muda.',
+      failed: 'Hatukuweza kutuma msimbo. Tafadhali jaribu tena baada ya dakika moja.',
+      change: 'Tumia namba nyingine',
+    },
     profile: {
       title: 'Kamilisha wasifu wako',
       desc: 'Weka namba yako ya simu na mahali unapoishi ili tukuletee oda zako na kukupigia zikifika.',

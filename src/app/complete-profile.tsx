@@ -28,7 +28,8 @@ export default function CompleteProfile() {
   const { a, locale } = useI18n();
   const p = a.x.profile;
   const { user, refreshUser, signOut } = useStore();
-  const [f, setF] = useState({ name: user?.name ?? '', phone: '', region: 'Dar es Salaam', city: '', area: '', landmark: '' });
+  // Signed in with a phone number: start from it (already verified by the SMS code).
+  const [f, setF] = useState({ name: user?.name ?? '', phone: user?.phone ? `0${user.phone.replace(/^\+?255/, '')}` : '', region: 'Dar es Salaam', city: '', area: '', landmark: '' });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [regionOpen, setRegionOpen] = useState(false);
   const [saving, setSaving] = useState(false);
