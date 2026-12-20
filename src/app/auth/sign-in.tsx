@@ -9,10 +9,8 @@ import { supabase } from '@/lib/supabase';
 import { radius, useTheme } from '@/theme';
 import { Turnstile, turnstileRequired, type TurnstileHandle } from '@/components/turnstile';
 import { isTzMobile } from '@/lib/constants';
+import { PHONE_AUTH, toE164 } from '@/lib/phone';
 
-/** Phone sign-in by SMS code (Supabase Phone provider + the website's Send SMS hook through Acyrx Notify). */
-const PHONE_AUTH = process.env.EXPO_PUBLIC_PHONE_AUTH_ENABLED === 'true';
-const toE164 = (raw: string) => { const d = raw.replace(/\D/g, ''); return `+255${d.startsWith('255') ? d.slice(3) : d.replace(/^0/, '')}`; };
 
 export default function SignIn() {
   const { colors } = useTheme();
@@ -42,10 +40,11 @@ export default function SignIn() {
         if (e) throw e;
         done();
       } else if (method === 'phone') {
+        // Phone accounts sign in with their password (SMS codes are only for sign-up and password resets).
         if (!isTzMobile(phone)) { setError(pa.badPhone); return; }
-        const { error: e } = await supabase.auth.signInWithOtp({ phone: toE164(phone), options: { shouldCreateUser: true, captchaToken, data: { locale } } });
-        if (e) { setError(/rate|too many|seconds/i.test(e.message) ? au.errors.rate : pa.failed); return; }
-        setSent(true);
+        const { error: e } = await supabase.auth.signInWithPassword({ phone: toE164(phone), password, options: { captchaToken } });
+        if (e) { setError(/invalid login/i.test(e.message) ? pa.passwordWrong : friendlyAuthError(e.message, au.errors)); return; }
+        done();
       } else {
         const { error: e } = await supabase.auth.signInWithOtp({ email: email.trim(), options: { emailRedirectTo: authRedirect(), shouldCreateUser: true, captchaToken } });
         if (e) throw e;
@@ -97,17 +96,17 @@ export default function SignIn() {
               ))}
             </View>
             {method === 'phone'
-              ? <Input label={pa.number} value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" placeholder="07XX XXX XXX" hint={pa.hint} />
+              ? <Input label={pa.number} value={phone} onChangeText={setPhone} keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" placeholder="07XX XXX XXX" />
               : <Input label={au.email} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" textContentType="emailAddress" />}
-            {method === 'password' && (
+            {(method === 'password' || method === 'phone') && (
               <Input label={au.password} value={password} onChangeText={setPassword} secureTextEntry autoComplete="current-password" textContentType="password" />
             )}
-            {method === 'password' && (
-              <Pressable onPress={() => router.push('/auth/forgot')} style={{ alignSelf: 'flex-end' }}><Text variant="small" tone="muted">{au.forgot}</Text></Pressable>
+            {(method === 'password' || method === 'phone') && (
+              <Pressable onPress={() => router.push({ pathname: '/auth/forgot', params: method === 'phone' ? { by: 'phone' } : {} })} style={{ alignSelf: 'flex-end' }}><Text variant="small" tone="muted">{au.forgot}</Text></Pressable>
             )}
             <Turnstile ref={turnstile} onToken={setCaptcha} language={locale} />
             {error && <View style={[styles.error, { backgroundColor: colors.saleSoft }]}><Text tone="sale">{error}</Text></View>}
-            <Button size="lg" title={method === 'password' ? au.signIn : method === 'phone' ? pa.send : au.emailMeLink} loading={busy} disabled={(method === 'phone' ? !phone : !email) || (method === 'password' && !password) || (turnstileRequired && !captcha)} onPress={submit} />
+            <Button size="lg" title={method === 'link' ? au.emailMeLink : au.signIn} loading={busy} disabled={(method === 'phone' ? !phone : !email) || (method !== 'link' && !password) || (turnstileRequired && !captcha)} onPress={submit} />
             {method === 'link' && <Pressable onPress={() => setSent(true)} disabled={!email}><Text variant="small" tone="muted" style={{ textAlign: 'center' }}>{a.enterCode}</Text></Pressable>}
             <Pressable onPress={() => router.replace('/auth/sign-up')} style={{ alignItems: 'center', paddingTop: 8 }}>
               <Text tone="muted">{au.newHere} <Text style={{ fontWeight: '700', textDecorationLine: 'underline' }}>{au.createLink}</Text></Text>
