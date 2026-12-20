@@ -86,6 +86,8 @@ export default function Checkout() {
     : { ...address, country: 'TZ' };
   // Only a label is stored on the order; card details are entered on Snippe's hosted page, never in the app.
   const payPhone = payKind === 'mobile' ? mobile : shipTo.phone;
+  // Identifies the order for payment checks: the email, or the delivery phone when no email was given.
+  const contact = email.trim() || shipTo.phone;
   const payment = payKind === 'mobile' ? { brand: provider, last4: mobile.replace(/\D/g, '').slice(-4) } : { brand: 'Card', last4: '' };
   const ds = depositSettings.data;
   const canDeposit = Boolean(quote && ds?.deposit_enabled && quote.total >= ds.deposit_min_total);
@@ -97,7 +99,8 @@ export default function Checkout() {
 
   function validate(s: Step): boolean {
     const e: Record<string, string> = {};
-    if (s === 1 && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) e.email = c.errors.email;
+    // Email is optional: without one, the invoice and updates come by SMS to the delivery phone.
+    if (s === 1 && email.trim() && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) e.email = c.errors.email;
     if (s === 2 && addressId === 'new') {
       if (address.full_name.trim().length < 2) e.full_name = c.errors.name;
       if (!isTzMobile(address.phone)) e.phone = c.errors.phone;
@@ -120,7 +123,7 @@ export default function Checkout() {
     try {
       while (Date.now() - started < 120_000) {
         await new Promise((r) => setTimeout(r, 3000));
-        const status = await paymentStatus(orderNumber, email.trim());
+        const status = await paymentStatus(orderNumber, contact);
         if (status === 'paid') {
           writeJSON(COUPON_KEY, null);
           clearCart();
@@ -137,7 +140,7 @@ export default function Checkout() {
 
   async function pay(orderNumber: string, amountDue: number) {
     setPending({ orderNumber, amountDue, waiting: false, failed: false, timedOut: false });
-    const res = await startPayment({ orderNumber, email: email.trim(), kind: payKind, phone: payPhone, attemptId: attemptId() });
+    const res = await startPayment({ orderNumber, email: contact, kind: payKind, phone: payPhone, attemptId: attemptId() });
     if (!res.ok) { setSubmitError(res.error); return; }
     if (payKind === 'card') {
       if (!res.data.paymentUrl) { setSubmitError(c.errors.generic); return; }
@@ -185,7 +188,7 @@ export default function Checkout() {
       }
       const order = data as { order_number: string; total: number };
       // Language for emails and the deposit plan are set by the website (it holds the keys); then pay.
-      const setup = await orderSetup(order.order_number, email.trim(), effectivePlan, locale);
+      const setup = await orderSetup(order.order_number, contact, effectivePlan, locale);
       await pay(order.order_number, setup.ok ? setup.amountDue : Number(order.total));
     } finally {
       setPlacing(false);
@@ -193,7 +196,7 @@ export default function Checkout() {
   }
 
   const steps: { n: Step; title: string; summary?: string }[] = [
-    { n: 1, title: c.steps.contact, summary: email },
+    { n: 1, title: c.steps.contact, summary: email.trim() || x.checkout.noEmail },
     { n: 2, title: c.steps.address, summary: shipTo.full_name ? `${shipTo.full_name}, ${shipTo.line1}, ${shipTo.city}` : undefined },
     { n: 3, title: c.steps.delivery, summary: t.shipping.methods[method]?.label },
     { n: 4, title: c.steps.payment, summary: payment.last4 ? fmt(c.endingIn, payment) : payKind === 'card' ? c.card : undefined },
@@ -219,7 +222,7 @@ export default function Checkout() {
 
               {open && s.n === 1 && (
                 <View style={styles.body}>
-                  <Input label={c.email} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" error={errors.email} hint={c.emailHint} />
+                  <Input label={`${c.email} (${t.common.optional})`} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" autoComplete="email" error={errors.email} hint={x.checkout.emailHint} />
                   {!user && <Pressable onPress={() => router.push('/auth/sign-in')}><Text variant="small" tone="muted">{c.haveAccount} <Text variant="small" style={{ fontWeight: '700', textDecorationLine: 'underline' }}>{t.common.signIn}</Text></Text></Pressable>}
                   <Button title={c.continueAddress} onPress={() => validate(1) && next(2)} />
                 </View>

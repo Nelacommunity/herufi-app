@@ -114,6 +114,7 @@ const en = {
     ],
   },
   x: {
+    checkout: { emailHint: 'Optional. We email your invoice and updates. Without an email, we text them to your phone.', noEmail: 'No email: invoice and updates by SMS' },
     phoneAuth: {
       tab: 'Phone',
       number: 'Phone number',
@@ -364,6 +365,7 @@ const sw: typeof en = {
     ],
   },
   x: {
+    checkout: { emailHint: 'Si lazima. Tunatuma ankara na taarifa kwa barua pepe. Bila barua pepe, tunazituma kwa SMS kwenye simu yako.', noEmail: 'Bila barua pepe: ankara na taarifa kwa SMS' },
     phoneAuth: {
       tab: 'Simu',
       number: 'Namba ya simu',
