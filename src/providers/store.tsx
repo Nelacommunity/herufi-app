@@ -23,7 +23,7 @@ const MAX_QTY = 10000;
 
 export type BusinessDetails = { account_type: AccountType; business_name: string | null; business_tin: string | null; wholesale_status?: 'none' | 'pending' | 'approved' | 'rejected' };
 
-export type SessionUser = { id: string; email?: string; name: string | null };
+export type SessionUser = { id: string; email?: string; name: string | null; /** Phone and address given (website onboarding flag in user_metadata). */ onboarded: boolean };
 
 interface StoreValue {
   user: SessionUser | null;
@@ -77,7 +77,7 @@ function rowToLine(r: any): CartLine | null {
  
 
 const toSession = (u: User | null): SessionUser | null =>
-  u ? { id: u.id, email: u.email, name: (u.user_metadata?.full_name as string) ?? (u.user_metadata?.name as string) ?? null } : null;
+  u ? { id: u.id, email: u.email, name: (u.user_metadata?.full_name as string) ?? (u.user_metadata?.name as string) ?? null, onboarded: u.user_metadata?.onboarded === true } : null;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
   const { t, locale } = useI18n();

@@ -35,6 +35,7 @@ function Navigator() {
       <Stack screenOptions={{ headerShadowVisible: false, headerTintColor: colors.foreground, headerStyle: { backgroundColor: colors.background }, headerBackButtonDisplayMode: 'minimal', contentStyle: { backgroundColor: colors.background } }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="welcome" options={{ headerShown: false, gestureEnabled: false, animation: 'fade' }} />
+        <Stack.Screen name="complete-profile" options={{ headerShown: false, gestureEnabled: false, animation: 'fade' }} />
         <Stack.Screen name="product/[slug]" options={{ title: '', headerTransparent: true }} />
         <Stack.Screen name="category/[slug]" options={{ title: '' }} />
         <Stack.Screen name="search" options={{ presentation: 'modal', headerShown: false }} />

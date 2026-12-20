@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { Image } from 'expo-image';
-import { router } from 'expo-router';
+import { Redirect, router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
 import { Button, Chip, EmptyState, Input, Sheet, Text } from '@/components/ui';
@@ -74,6 +74,8 @@ export default function Checkout() {
   const method = resolveMethod(options, delivery);
   const quote = base ? quoteFor(base, method) : null;
 
+  // A signed-in customer must have given their phone number and address first.
+  if (user && !user.onboarded) return <Redirect href="/complete-profile" />;
   if (!activeLines.length) {
     return <EmptyState icon="shopping-bag" title={t.cart.empty} description={c.emptyDesc} action={<Button title={t.common.continueShopping} onPress={() => router.replace('/shop')} />} />;
   }

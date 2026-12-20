@@ -11,10 +11,12 @@ import { useTheme } from '@/theme';
 export default function TabsLayout() {
   const { colors } = useTheme();
   const { a } = useI18n();
-  const { itemCount, wishlist } = useStore();
+  const { itemCount, wishlist, user } = useStore();
   const [onboarded] = useState(() => readJSON(ONBOARDED_KEY, false));
   const icon = (name: keyof typeof Feather.glyphMap) => function TabIcon({ color }: { color: ColorValue }) { return <Feather name={name} size={22} color={color as string} />; };
   if (!onboarded) return <Redirect href="/welcome" />;
+  // Signed in (email link, password or Google) but no phone/address yet: ask first, like the website does.
+  if (user && !user.onboarded) return <Redirect href="/complete-profile" />;
   return (
     <Tabs screenOptions={{
       headerShown: false,
