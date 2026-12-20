@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 import { Redirect, router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Feather } from '@expo/vector-icons';
@@ -33,6 +33,7 @@ export default function CompleteProfile() {
   const [regionOpen, setRegionOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  const [marketing, setMarketing] = useState(false);
 
   if (!user) return <Redirect href="/" />;
   if (user.onboarded) return <Redirect href="/" />;
@@ -51,7 +52,7 @@ export default function CompleteProfile() {
     try {
       const full_name = f.name.trim();
       const phone = formatTzPhone(f.phone);
-      const { error: pe } = await supabase.from('profiles').update({ full_name, phone }).eq('user_id', user!.id);
+      const { error: pe } = await supabase.from('profiles').update({ full_name, phone, ...(marketing ? { marketing_opt_in: true } : {}) }).eq('user_id', user!.id);
       if (pe) throw pe;
       const address = { full_name, phone, line1: f.area.trim(), line2: f.landmark.trim() || null, city: f.city.trim(), region: f.region, country: 'TZ', postal_code: '' };
       const { data: existing } = await supabase.from('addresses').select('id').eq('user_id', user!.id).order('is_default', { ascending: false }).order('created_at').limit(1).maybeSingle();
@@ -88,6 +89,10 @@ export default function CompleteProfile() {
         <Input label={p.city} value={f.city} onChangeText={set('city')} error={errors.city} />
         <Input label={p.area} value={f.area} onChangeText={set('area')} placeholder={p.areaPlaceholder} error={errors.area} />
         <Input label={p.landmark} value={f.landmark} onChangeText={set('landmark')} placeholder={p.landmarkPlaceholder} />
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Switch value={marketing} onValueChange={setMarketing} />
+          <Text variant="small" style={{ flex: 1 }}>{p.marketing}</Text>
+        </View>
         {failed && <Text tone="sale">{failed}</Text>}
         <Button size="lg" title={p.submit} loading={saving} onPress={save} />
         <Pressable onPress={async () => { await signOut(); router.replace('/'); }} hitSlop={8} style={{ alignSelf: 'center' }}>
